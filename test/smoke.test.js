@@ -4,6 +4,7 @@ import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { toBech32 } from "@cosmjs/encoding";
 import { BroadcastTxError } from "@cosmjs/stargate";
+import { signedEvmIdentity } from "./helpers/evm-root.js";
 import {
   createNoteReservationManager as createRootNoteReservationManager
 } from "clairveiljs";
@@ -512,9 +513,7 @@ test("browser-dapp profile transport is the default wallet type", async () => {
   client.cosmos.assertProtocolPreflight = async () => ({});
 
   const prepared = await client.prepareDeposit({
-    address: "0x1111111111111111111111111111111111111111",
-    pubKeyHex: "02".padEnd(66, "0"),
-    signatureBase64: Buffer.from("profile-transport-evm").toString("base64"),
+    ...signedEvmIdentity("demo"),
     amount: "3udemo",
     proofHex: "ab",
     evmWallet: { getChainId: async () => "0x32f" }
@@ -1034,10 +1033,8 @@ test("wallet adapter accepts hex privacy root signatures", async () => {
   });
 
   const signature = await adapter.signPrivacyRoot(new Uint8Array([1, 2, 3]));
-  const signatureBase64 = await adapter.signPrivacyRootBase64(new Uint8Array([1, 2, 3]));
 
   assert.equal(Buffer.from(signature).toString("hex"), signatureHex);
-  assert.equal(Buffer.from(signatureBase64, "base64").toString("hex"), signatureHex);
 });
 
 test("Keplr wallet adapter preserves the prepared fee and memo during direct signing", async () => {
@@ -1082,45 +1079,44 @@ test("Keplr wallet adapter preserves the prepared fee and memo during direct sig
   });
 });
 
-test("wallet adapter rejects ambiguous unprefixed hex privacy root signatures", async () => {
-  const signatureHex = "ab".repeat(64);
-  const adapter = createWalletAdapter({
-    address: "clair1xcjufgh2jarkp2qkx68azh08w9v5gah8sx9zu2",
-    pubKeyHex: "02".padEnd(66, "0"),
-    async signPrivacyRoot() {
-      return signatureHex;
-    }
-  });
-
-  await assert.rejects(
-    () => adapter.signPrivacyRootBase64(new Uint8Array([1, 2, 3])),
-    /hex strings must be prefixed with 0x/
-  );
+test("wallet adapter rejects untyped signatures before deriving keys", async () => {
+  for (const result of ["ab".repeat(64), "AQID", { signatureBase64: "AQID" }]) {
+    const adapter = createWalletAdapter({ signPrivacyRoot: () => result });
+    await assert.rejects(adapter.signPrivacyRoot(new Uint8Array([1, 2, 3])), /bytes or hex prefixed with 0x/);
+  }
 });
 
-test("EIP-1193 wallet adapter returns only 0x-prefixed privacy root signatures", async () => {
+test("EIP-1193 wallet adapter verifies, normalizes and returns 0x-prefixed privacy root signatures", async () => {
+  const { vectors: [account] } = JSON.parse(readFileSync(new URL("../fixtures/maroo-derivation-v1.json", import.meta.url)));
+  const expected = account.modes.find(mode => mode.derivation === "personal-sign-v1");
+  const message = new TextEncoder().encode(expected.message);
+  const raw = Buffer.from(expected.signatureHex, "hex");
+  raw[64] -= 27;
   const calls = [];
   const provider = {
     async request(input) {
       calls.push(input);
-      if (input.method === "eth_requestAccounts") {
-        return ["0x1111111111111111111111111111111111111111"];
+      if (input.method === "eth_requestAccounts" || input.method === "eth_accounts") {
+        return [account.evmAddress];
       }
       if (input.method === "personal_sign") {
-        return "0x" + "ab".repeat(65);
+        return "0x" + raw.toString("hex");
       }
       throw new Error(`unexpected method ${input.method}`);
     }
   };
   const adapter = createEip1193WalletAdapter({ provider });
 
-  const signature = await adapter.signPrivacyRoot(new Uint8Array([1, 2, 3]));
-
-  assert.equal(signature, "0x" + "ab".repeat(65));
+  const signature = await adapter.signPrivacyRoot(message);
+  assert.ok(signature === "0x" + expected.signatureHex);
+  assert.deepEqual(calls.map(call => call.method), ["eth_requestAccounts", "personal_sign", "eth_accounts"]);
   assert.deepEqual(calls[1], {
     method: "personal_sign",
-    params: ["0x010203", "0x1111111111111111111111111111111111111111"]
+    params: ["0x" + hexFromBytes(message), account.evmAddress]
   });
+  await assert.rejects(adapter.signPrivacyRoot(new Uint8Array([1, 2, 3])), /signer/);
+  raw.fill(0xab);
+  await assert.rejects(adapter.signPrivacyRoot(message), /recovery byte/);
 });
 
 test("EIP-1193 wallet adapter rejects non-hex privacy root signatures", async () => {
@@ -1940,7 +1936,7 @@ test("cosmos ScanEvents preserves uint64 cursors above the safe integer range", 
   );
 });
 
-test("cosmos legacy scan resumes from the returned page without retrying ScanEvents", async () => {
+test("explicit privacy_events diagnostics resume page by page on the selected endpoint", async () => {
   const client = createClairveilClient({
     rpc: "http://127.0.0.1:26657",
     rest: "http://127.0.0.1:1317",
@@ -1949,18 +1945,12 @@ test("cosmos legacy scan resumes from the returned page without retrying ScanEve
     shieldedPrefix: "clairs",
     defaultDenom: "uclair"
   });
-  let scanEventsCalls = 0;
-  const legacyPages = [];
-  client.fetchScanEvents = async () => {
-    scanEventsCalls += 1;
-    const error = new Error("scan_events unavailable");
-    error.status = 404;
-    throw error;
-  };
+  const pages = [];
+  client.fetchScanEvents = async () => assert.fail("unexpected scan_events query");
   client.fetchPrivacyEvents = async request => {
-    legacyPages.push(request.page);
+    pages.push(request.page);
     return {
-      events: [{ event_type: "withdraw", height: request.page, tx_hash_hex: `LEGACY${request.page}` }],
+      events: [{ event_type: "withdraw", height: request.page, tx_hash_hex: `PAGE${request.page}` }],
       page: request.page,
       limit: request.limit,
       has_more: request.page < 4,
@@ -1972,9 +1962,9 @@ test("cosmos legacy scan resumes from the returned page without retrying ScanEve
     rootSeed: new Uint8Array(32),
     limit: 200,
     maxPages: 2,
-    scanSource: "scan_events"
+    scanSource: "privacy_events"
   });
-  assert.deepEqual(legacyPages, [1, 2]);
+  assert.deepEqual(pages, [1, 2]);
   assert.equal(first.scanCursor.source, "privacy_events");
   assert.equal(first.nextScanOptions.scanSource, "privacy_events");
   assert.equal(first.nextScanOptions.page, 3);
@@ -1983,8 +1973,7 @@ test("cosmos legacy scan resumes from the returned page without retrying ScanEve
     rootSeed: new Uint8Array(32),
     ...first.nextScanOptions
   });
-  assert.equal(scanEventsCalls, 1);
-  assert.deepEqual(legacyPages, [1, 2, 3, 4]);
+  assert.deepEqual(pages, [1, 2, 3, 4]);
   assert.equal(second.scanCursor.completed, true);
 });
 
@@ -2107,7 +2096,7 @@ test("cosmos wallet note store refreshes cached spent statuses", async () => {
   assert.deepEqual(individuallyChecked, [missingBatchNullifier]);
 });
 
-test("cosmos wallet note store resumes cached scan cursors from their next position", async () => {
+test("wallet note stores only resume complete typed scan cursors", async () => {
   const client = createClairveilClient({
     rpc: "http://127.0.0.1:26657",
     rest: "http://127.0.0.1:1317",
@@ -2154,7 +2143,7 @@ test("cosmos wallet note store resumes cached scan cursors from their next posit
   await client.scanWalletNotes({ material, noteStore: scanEventsStore });
   assert.equal(requests[0].scanSource, "privacy_scan");
   assert.equal(requests[0].strictPrivacyScan, true);
-  assert.deepEqual(requests[0].after, { height: 72, globalSequence: 0, outputIndex: 0 });
+  assert.equal(requests[0].after, undefined);
 
   await assert.rejects(() => client.scanWalletNotes({
     material,
@@ -2174,7 +2163,7 @@ test("cosmos wallet note store resumes cached scan cursors from their next posit
     }
   });
   await client.scanWalletNotes({ material, noteStore: privacyEventsStore });
-  assert.deepEqual(requests[1].after, { height: 49, globalSequence: 0, outputIndex: 0 });
+  assert.equal(requests[1].after, undefined);
 
   const typedScanStore = new MemoryNoteStore({ owner: material.address });
   await typedScanStore.mergeScanResult({
@@ -3305,6 +3294,11 @@ test("cosmos prepareWithdraw resolves expiry and chain-time aliases without a re
     chainNowUnix: 4_102_444_800,
     chain_now_unix: 4_102_444_801
   }), /chainNowUnix aliases conflict/);
+  await assert.rejects(() => client.prepareRelayWithdraw({
+    amount: "1uclair",
+    recipient: "clair1recipient",
+    now_unix: 4_102_444_800
+  }), /chainNowUnix is required/);
 });
 
 test("reserved Cosmos withdraw snapshots caller fees and binds transparent success evidence", async () => {
@@ -6830,28 +6824,30 @@ test("relay broadcasts recheck authoritative chain time before external submissi
     relayer: relayAddress,
     chainNowUnix: 1_000
   });
-  const legacyCosmosMessage = cosmos.buildRelayWithdrawMessageFromPayload({
-    payload: cosmosPayload,
-    relayer: relayAddress,
-    nowUnix: 1_000
-  });
-  assert.deepEqual(legacyCosmosMessage, staleCosmosMessage);
+  assert.throws(
+    () => cosmos.buildRelayWithdrawMessageFromPayload({
+      payload: cosmosPayload,
+      relayer: relayAddress,
+      nowUnix: 1_000
+    }),
+    /chainNowUnix is required/
+  );
   cosmos.buildDirectSignDoc = async input => input;
-  const legacyCosmosSignDoc = await cosmos.createRelayWithdrawSignDoc({
+  const cosmosSignDoc = await cosmos.createRelayWithdrawSignDoc({
     payload: cosmosPayload,
     relayer: relayAddress,
     pubKeyHex: "02".padEnd(66, "0"),
-    nowUnix: 1_000
+    chain_now_unix: 1_000
   });
-  assert.deepEqual(legacyCosmosSignDoc.message, staleCosmosMessage);
-  assert.deepEqual(
-    cosmos.buildRelayWithdrawMessageFromPayload({
+  assert.deepEqual(cosmosSignDoc.message, staleCosmosMessage);
+  assert.throws(
+    () => cosmos.buildRelayWithdrawMessageFromPayload({
       payload: cosmosPayload,
       relayer: relayAddress,
       chainNowUnix: 1_000,
-      nowUnix: 1_500
+      chain_now_unix: 1_500
     }),
-    staleCosmosMessage
+    /chainNowUnix aliases conflict/
   );
   const staleCosmosSignedTx = {
     bodyBytes: Buffer.from(cosmos.registry.encodeTxBody({
@@ -7920,51 +7916,20 @@ test("native 2x2 transfer builds both witnesses from one exact Merkle snapshot",
   assert.equal(result.payload.root_hex, rootHex);
 });
 
-test("scan_events fallback rewinds a mid-block cursor for legacy scans", async () => {
-  const client = createClairveilClient({
-    rpc: "http://127.0.0.1:26657",
-    rest: "http://rest-a.local",
-    chainId: "clairveil-local-3"
-  });
-  const legacyRequests = [];
-  client.fetchScanEvents = async () => {
-    const error = new Error("scan events unsupported");
-    error.status = 404;
-    throw error;
-  };
-  client.fetchPrivacyEvents = async request => {
-    legacyRequests.push(request);
-    return {
-      events: [],
-      page: request.page,
-      limit: request.limit,
-      has_more: false
-    };
-  };
-
-  const result = await client.scanNotes({
-    rootSeed: new Uint8Array(32),
-    afterHeight: 100,
-    afterSequence: 5,
-    page: 9,
-    limit: 10,
-    maxPages: 1,
-    // Exercise the scan_events -> privacy_events migration path directly;
-    // privacy_scan is the default and has its own absent-endpoint fallback.
-    scanSource: "scan_events"
-  });
-
-  assert.deepEqual(legacyRequests, [{
-    afterHeight: 99,
-    after_height: 99,
-    limit: 10,
-    eventTypes: ["deposit", "shielded_transfer"],
-    page: 1
-  }]);
-  assert.equal(result.scanCursor.source, "privacy_events");
+test("explicit scan sources never downgrade or translate event cursors", async () => {
+  const client = cosmosTestClient();
+  const rootSeed = new Uint8Array(32);
+  const missing = Object.assign(new Error("scan events unsupported"), { status: 404 });
+  client.fetchScanEvents = async () => { throw missing; };
+  client.fetchPrivacyEvents = async () => assert.fail("unexpected raw event request");
+  await assert.rejects(client.scanNotes({ rootSeed, afterHeight: 100, afterSequence: 5, scanSource: "scan_events" }),
+    error => error === missing);
+  await assert.rejects(client.scanNotes({ rootSeed, afterHeight: 100 }), /full typed after cursor/);
+  await assert.rejects(client.scanNotes({ rootSeed, scanSource: "unknown" }), /unsupported scan source/);
+  await assert.rejects(client.scanNotes({ rootSeed, strictPrivacyScan: false }), /strictPrivacyScan=true/);
 });
 
-test("scan_events fallback does not downgrade version or transient failures", async () => {
+test("scan_events does not downgrade version or transient failures", async () => {
   const client = createClairveilClient({
     rpc: "http://127.0.0.1:26657",
     rest: "http://rest-a.local",
@@ -7994,7 +7959,7 @@ test("scan_events fallback does not downgrade version or transient failures", as
   assert.equal(rawCalls, 0);
 });
 
-test("scan_events fallback does not discard a successfully fetched first page", async () => {
+test("scan_events does not discard a successfully fetched first page", async () => {
   const client = createClairveilClient({
     rpc: "http://127.0.0.1:26657",
     rest: "http://rest-a.local",
@@ -8590,7 +8555,7 @@ test("unified privacy scan validates a whole cursor page before decrypting and p
   assert.equal(result.nextScanOptions.scanSource, "privacy_scan");
 });
 
-test("unified privacy scan falls back only when the typed endpoint is initially absent", async () => {
+test("typed privacy scans propagate endpoint errors without switching sources", async () => {
   const rootSeed = new Uint8Array(32).fill(8);
   const client = cosmosTestClient();
   let legacyCalls = 0;
@@ -8660,10 +8625,9 @@ test("unified privacy scan falls back only when the typed endpoint is initially 
     const missingEndpoint = new Error(`privacy scan unavailable (${status})`);
     missingEndpoint.status = status;
     client.fetchPrivacyScan = async () => { throw missingEndpoint; };
-    const fallback = await client.scanNotes({ rootSeed });
-    assert.equal(fallback.scanCursor.source, "scan_events");
+    await assert.rejects(client.scanNotes({ rootSeed }), error => error === missingEndpoint);
   }
-  assert.equal(legacyCalls, 3);
+  assert.equal(legacyCalls, 0);
 });
 
 test("typed privacy scan does not fall back after pagination starts", async () => {
@@ -8760,8 +8724,8 @@ test("wallet sync fails closed when a fresh typed privacy scan endpoint is absen
   assert.equal(typedCalls, 3);
   assert.equal(legacyRequests.length, 0);
 
-  // Low-level diagnostic scans retain the explicit compatibility fallback.
-  const legacyCursorFallback = await client.scanNotes({
+  const diagnostic = await client.scanNotes({
+    scanSource: "scan_events",
     rootSeed: new Uint8Array(32),
     afterHeight: 10,
     afterSequence: 3,
@@ -8774,8 +8738,8 @@ test("wallet sync fails closed when a fresh typed privacy scan endpoint is absen
     limit: 200,
     eventTypes: ["deposit", "shielded_transfer"]
   });
-  assert.equal(legacyCursorFallback.scanCursor.next_height, 10);
-  assert.equal(legacyCursorFallback.scanCursor.next_sequence, 3);
+  assert.equal(diagnostic.scanCursor.next_height, 10);
+  assert.equal(diagnostic.scanCursor.next_sequence, 3);
 
   const malformed = new Error("typed response malformed");
   client.fetchPrivacyScan = async () => { throw malformed; };
@@ -8910,8 +8874,7 @@ test("one-proof batch mode rejects an absent typed privacy scan endpoint", async
         shieldedAddress: "clairs1wallet"
       }
     }),
-    error => error.message === "typed privacy-scan-v2 is required while one-proof batch transfer support is enabled" &&
-      error.cause === typedMissing
+    error => error === typedMissing
   );
   assert.equal(legacyCalls, 0);
 });
@@ -9659,19 +9622,23 @@ test("EVM client wraps prepared relay withdraw payloads into withdraw transactio
   payload.payload_hash = computePreparedWithdrawPayloadHash(payload);
 
   const withdraw = await client.buildWithdrawTransaction({ payload, chainNowUnix: 4102444800 });
-  const legacyCamel = await client.buildWithdrawTransaction({ payload, nowUnix: 4102444800 });
-  const legacySnake = await client.buildWithdrawTransaction({ payload, now_unix: 4102444800 });
-  const canonicalWins = await client.buildWithdrawTransaction({
-    payload,
-    chainNowUnix: 4102444800,
-    nowUnix: 4102449000
-  });
+  const snake = await client.buildWithdrawTransaction({ payload, chain_now_unix: 4102444800 });
+  await assert.rejects(
+    () => client.buildWithdrawTransaction({ payload, now_unix: 4102444800 }),
+    /chainNowUnix is required/
+  );
+  await assert.rejects(
+    () => client.buildWithdrawTransaction({
+      payload,
+      chainNowUnix: 4102444800,
+      chain_now_unix: 4102449000
+    }),
+    /chainNowUnix aliases conflict/
+  );
 
   assert.equal(withdraw.payload, payload);
   assert.equal(withdraw.message.recipient, payload.recipient);
-  assert.deepEqual(legacyCamel.message, withdraw.message);
-  assert.deepEqual(legacySnake.message, withdraw.message);
-  assert.deepEqual(canonicalWins.message, withdraw.message);
+  assert.deepEqual(snake.message, withdraw.message);
   assert.equal(withdraw.transaction.to, testPrivacyContractAddress);
   assert.equal(withdraw.transaction.data.slice(2, 10), functionSelector("withdraw((bytes,bytes,bytes,string,address,string,uint64))"));
 });
@@ -10276,9 +10243,7 @@ test("Cosmos client disclosure decode can skip signer pubkey checks for EVM iden
   });
   const input = {
     txHash: "aa",
-    address: "demo1rcrtmxgycp0vgukkvkm7v49kyed6grpn4w49lx",
-    pubKeyHex: "11".repeat(20),
-    signatureBase64: "AQID"
+    ...signedEvmIdentity("demo")
   };
 
   await assert.rejects(

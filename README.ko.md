@@ -141,6 +141,20 @@ downstream chain은 동등한 effect와 receipt 검증을 제공하는 custom ad
 
 두 예제는 wallet privacy material derivation, deposit 준비, note scan, transfer 준비, broadcast 흐름을 SDK surface로 수행합니다. Keplr/Cosmos는 기본적으로 `proverUrl`의 canonical deposit route를 사용하며 `depositProofProvider`는 선택적 local/WASM override입니다.
 
+### 마루 shielded address 파생
+
+신뢰할 수 있는 지갑 내부에서 EIP-6963으로 선택한 MetaMask EIP-1193 provider 또는 `window.keplr.ethereum`을 전달합니다. 루트 서명과 개인 키는 지갑 내부에만 보관합니다. 커스터디 DApp은 커스터디에 공개 주소를 요청합니다.
+
+```js
+import { deriveMarooPrivacyMaterial } from "clairveiljs/evm";
+
+const { shieldedAddress } = await deriveMarooPrivacyMaterial({ provider });
+```
+
+이미 연결한 EOA는 `account`로 지정합니다. SDK는 서명 승인 전후에 선택 계정을 확인합니다. 서명 원문은 `clairveil-root-v1\naddress:<address>\npubkey:<pubKeyHex>`이며 UTF-8, LF 줄바꿈, 마지막 개행 없음으로 고정합니다. 두 필드는 같은 EVM 주소 20바이트를 각각 `maroo` Bech32와 `0x`를 뺀 소문자 hex 40자리로 표현합니다. SDK는 서명자를 검증하고 `v = 27/28`로 정규화한 65바이트 `r || s || v`를 루트 시드에 사용합니다. EVM 예제 `runMinimalMetaMaskFlow`와 `runMinimalKeplrEvmFlow`의 기본 prefix는 `maroo`와 `clairs`입니다.
+
+마루 EVM은 `personal-sign-v1`만 사용합니다. 지갑이 `v = 0/1` 또는 `27/28` 중 어느 형식으로 반환해도 동일한 서명으로 정규화합니다. 같은 EOA와 결정적 서명을 사용해 `marood tx privacy show-address --privacy-derivation personal-sign-v1` 결과와 비교할 수 있습니다. [공통 벡터](./fixtures/maroo-derivation-v1.json)는 두 복구 비트를 모두 검증합니다. 차폐 주소별로 노트 저장소를 분리하세요. 두 지갑 모두 `await client.signEvmPrivacyRoot({ provider, account })`의 결과를 `client.derivePrivacyAccount(signed)`에 그대로 전달할 수 있습니다. 프로필이 없어도 결과에 `walletType: "evm"`이 포함됩니다. 모든 EVM 체인에서 직접 파생할 때도 20바이트 계정과 Bech32 주소가 일치하는지 확인하고 서명을 검증·정규화합니다. 마루는 Cosmos 공개키를 거부하고 `personal_sign`만 허용합니다. 다른 Cosmos 체인에서는 Keplr의 `signArbitrary`를 사용합니다.
+
 ## Experimental One-Proof BatchTransfer V1
 
 이 API는 experimental이며 기본값이 비활성화되어 있습니다. Downstream 애플리케이션이 required Go fixture conformance와 5-shape localnet matrix를 독립적으로 통과한 뒤에만 활성화하세요.
@@ -314,7 +328,7 @@ chain ID가 모두 `profile.evmChainId`와 일치하는지 확인합니다.
 Browser-DApp의 `profile`은 생성 시 Web client profile contract에 맞춰
 fail-closed 검증됩니다. 공통 필수 필드(`id`, `label`, `chainName`, wallet
 metadata, endpoint, denom/display metadata)와 transport별 필드를 모두
-제공해야 합니다. EVM profile에는 MetaMask, `evmRpc`, `evmChainId`,
+제공해야 합니다. EVM profile에는 MetaMask 또는 Keplr EVM, `evmRpc`, `evmChainId`,
 `evmChainName`, precompile address, 두 gas limit이 필수입니다. EVM prepared
 transaction은 provider를 직접 호출하지 말고
 `sendEvmTransaction({ wallet, transaction, ...reservationOptions })`로
@@ -359,7 +373,7 @@ transaction `msg.value`로만 bind됩니다. 기본 deposit mode도
 
 ```js
 const evmClairveil = createClairveilEvmClient({
-  provider: window.ethereum,
+  provider,
   contractAddress: targetChainPrivacyContractAddress,
   chainId: "evm-privacy-local-1",
   accountPrefix: "clair",
@@ -757,7 +771,7 @@ Scan migration에서는 최신 nullifier 확인이 명시적으로 `nullifierSta
 
 ## 통합 Privacy Scan과 Merkle Snapshot
 
-고수준 wallet/spend scan은 Clairveil typed `privacy_scan` (`privacy-scan-v2`)만 사용합니다. SDK는 `(height, globalSequence, outputIndex)` 전체 cursor를 저장·재개하고, zero-output withdraw summary까지 포함한 unfiltered scan을 요청합니다. Typed endpoint가 없거나 page가 malformed이면 fail-closed로 중단합니다. 저수준 `scanNotes({ scanSource: "scan_events" })`와 `fetchScanEvents(...)`는 진단/호환 API로 남지만 그 결과를 wallet balance cursor로 저장하지 않습니다.
+고수준 wallet/spend scan은 Clairveil typed `privacy_scan` (`privacy-scan-v2`)만 사용합니다. SDK는 `(height, globalSequence, outputIndex)` 전체 cursor를 저장·재개하고, zero-output withdraw summary까지 포함한 unfiltered scan을 요청합니다. Typed endpoint가 없거나 page가 malformed이면 fail-closed로 중단합니다. 저수준 진단에는 `scan_events` 또는 `privacy_events`를 직접 지정할 수 있습니다. 요청이 실패해도 다른 API로 전환하지 않습니다. 저장된 typed cursor와 지정한 시작 위치가 모두 없으면 지갑은 높이 0부터 스캔합니다.
 
 One-Proof transfer/withdraw에 여러 input을 사용할 때는 개별 `merkle_path` 응답을 섞지 말고, 하나의 검증된 root/height snapshot에서 path를 받아야 합니다.
 

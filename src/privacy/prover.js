@@ -678,30 +678,6 @@ export function validateDepositProofResponseV1(request, response) {
   });
 }
 
-/** Normalize legacy local/WASM provider output without permitting a legacy HTTP wire. */
-export function normalizeDepositProofProviderResultV1(request, result) {
-  if (result?.proof && typeof result.proof === "object" &&
-      !ArrayBuffer.isView(result.proof) && !Array.isArray(result.proof) &&
-      !(result.proof instanceof ArrayBuffer)) {
-    return validateDepositProofResponseV1(request, result);
-  }
-  const proofValue = result?.proof_hex ?? result?.proofHex ??
-    result?.deposit_proof_hex ?? result?.depositProofHex ??
-    result?.proof_bytes ?? result?.proofBytes ?? result?.proof ??
-    result?.depositProof ?? result?.deposit_proof;
-  const proofHex = proofValue == null
-    ? undefined
-    : hexFromBytes(validateDepositProofBytesV1(proofValue, "deposit proof provider result"));
-  return validateDepositProofResponseV1(request, {
-    version: result?.version ?? depositProofResponseVersion,
-    proof: {
-      version: result?.proof_version ?? result?.proofVersion ?? depositProofVersion,
-      note_commitment_hex: result?.note_commitment_hex ?? result?.noteCommitmentHex ?? request?.payload?.note_commitment_hex,
-      proof_hex: proofHex
-    }
-  });
-}
-
 function proverRequestError(status, responseText) {
   let code = "";
   let retryable = false;
@@ -1110,20 +1086,6 @@ export function createHttpProverAdapter({
   };
 }
 
-function depositProviderResponseWithLegacyAccessors(response) {
-  const compatible = {
-    version: response.version,
-    proof: response.proof
-  };
-  // Older browser facades read these properties directly. Keep non-enumerable
-  // accessors so they do not alter the canonical v1 response object or JSON.
-  Object.defineProperties(compatible, {
-    proof_hex: { value: response.proof.proof_hex, enumerable: false },
-    note_commitment_hex: { value: response.proof.note_commitment_hex, enumerable: false }
-  });
-  return Object.freeze(compatible);
-}
-
 /**
  * Build the legacy exact-endpoint provider retained for EVM and product-owned
  * integrations. Its flat wire is intentionally separate from Core v0.4's
@@ -1145,9 +1107,9 @@ export function createHttpDepositProofProvider({
 
   return async function proveDeposit(input = {}, { signal } = {}) {
     try {
-      const noteJSON = String(input.note_json ?? input.noteJson ?? input.material?.note_json ?? "");
+      const noteJSON = String(input.note_json ?? input.material?.note_json ?? "");
       const noteCommitmentHex = normalizeHex(
-        String(input.note_commitment_hex ?? input.noteCommitmentHex ?? input.material?.note_commitment_hex ?? ""),
+        String(input.note_commitment_hex ?? input.material?.note_commitment_hex ?? ""),
         "deposit proof note_commitment_hex"
       );
       if (noteCommitmentHex.length !== 64) {
@@ -1221,9 +1183,7 @@ export function createHttpDepositProofProviderV1({
         noStore: true,
         canonicalResponseHeaders: true
       });
-      return depositProviderResponseWithLegacyAccessors(
-        validateDepositProofResponseV1(request, response)
-      );
+      return validateDepositProofResponseV1(request, response);
     } catch (error) {
       throw wrapProverError(error);
     }

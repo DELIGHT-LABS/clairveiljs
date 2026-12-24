@@ -55,19 +55,15 @@ export interface DepositProofMaterialInput extends ProverRequestOptions {
   material?: DepositMaterial | object;
   amount?: string;
   note?: Note | object;
-  /** @deprecated Local-provider compatibility only; canonical HTTP never sends note JSON. */
-  noteJson?: string;
-  /** @deprecated Local-provider compatibility only; canonical HTTP never sends note JSON. */
-  note_json?: string;
-  noteCommitmentHex?: Hex;
   note_commitment_hex?: Hex;
 }
 
 /**
  * Hybrid input passed to an injected browser/local/WASM provider. Canonical
- * Cosmos calls expose `payload`; legacy browser calls expose `material`.
+ * Cosmos calls expose `payload` and EVM calls expose `material` and flat note fields.
  */
 export interface DepositProofProviderInput extends DepositProofMaterialInput {
+  note_json?: string;
   version?: "v1";
   payload?: DepositProverPayloadV1;
 }
@@ -79,13 +75,13 @@ type ExactDepositProofRequestInput = DepositProofRequestV1 & {
   material?: never;
   amount?: never;
   note?: never;
-  noteJson?: never;
   note_json?: never;
   noteCommitmentHex?: never;
   note_commitment_hex?: never;
 };
 
 type MaterialDepositProofRequestInput = DepositProofMaterialInput & {
+  noteCommitmentHex?: Hex;
   version?: never;
   payload?: never;
 };
@@ -98,14 +94,7 @@ export interface DepositProverAdapter {
   proveDeposit(input: DepositProofRequestInput, options?: ProverRequestOptions): Promise<DepositProofResponseV1>;
 }
 
-/** Legacy local/WASM result shape. It is never accepted as an HTTP response wire. */
-export interface LegacyDepositProofProviderResponse {
-  version?: "v1";
-  proof_hex: Hex;
-  note_commitment_hex: Hex;
-}
-
-export type DepositProofProviderResult = DepositProofResponseV1 | LegacyDepositProofProviderResponse | object;
+export type DepositProofProviderResult = DepositProofResponseV1 | DepositProofProviderResponse | object;
 
 export type DepositProofProvider = (
   input: DepositProofProviderInput,
@@ -124,16 +113,10 @@ export type HttpDepositProofProvider = (
   options?: ProverRequestOptions
 ) => Promise<DepositProofProviderResponse>;
 
-/** Canonical v1 response plus non-enumerable legacy browser accessors. */
-export interface DepositProofProviderResponseV1 extends DepositProofResponseV1 {
-  readonly proof_hex: Hex;
-  readonly note_commitment_hex: Hex;
-}
-
 export type HttpDepositProofProviderV1 = (
   input: DepositProofRequestInput,
   options?: ProverRequestOptions
-) => Promise<DepositProofProviderResponseV1>;
+) => Promise<DepositProofResponseV1>;
 
 export type AsyncJobSubmitter = (request: object, options?: ProverRequestOptions) => Promise<object>;
 export type AsyncDepositJobSubmitter = (
@@ -202,7 +185,6 @@ export function buildDepositProofRequestV1(input: DepositProofRequestInput): Dep
 export function validateDepositProofRequestV1(request: DepositProofRequestV1 | object): DepositProofRequestV1;
 export function validateDepositProofBytesV1(proof: BytesLike | Hex, label?: string): Uint8Array;
 export function validateDepositProofResponseV1(request: DepositProofRequestV1, response: DepositProofResponseV1 | object): DepositProofResponseV1;
-export function normalizeDepositProofProviderResultV1(request: DepositProofRequestV1, result: DepositProofProviderResult): DepositProofResponseV1;
 
 /**
  * Creates the legacy exact-endpoint DepositCircuit provider used by EVM and

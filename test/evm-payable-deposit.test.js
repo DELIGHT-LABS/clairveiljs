@@ -5,7 +5,7 @@ import {
   createEvmContractAdapter,
   evmDepositModePayableExactValue,
   evmDepositValueForAmount,
-  evmPrivacyPrecompilePayableDepositAbi
+  evmPrivacyPrecompileAbi
 } from "clairveiljs/evm";
 
 function depositMessage(amount = "3udemo") {
@@ -43,8 +43,8 @@ test("payable EVM deposits derive exact msg.value from the native minimal denom"
   });
   const prepared = client.buildDepositTransaction({ message: depositMessage() });
   assert.equal(prepared.transaction.value, "0x3");
-  assert.equal(client.contract.abi[0].stateMutability, "payable");
-  assert.equal(evmPrivacyPrecompilePayableDepositAbi[0].stateMutability, "payable");
+  assert.equal(client.contract.abi, evmPrivacyPrecompileAbi);
+  assert.equal(evmPrivacyPrecompileAbi.find(item => item.name === "deposit").stateMutability, "payable");
 
   assert.throws(
     () => client.buildDepositTransaction({

@@ -139,6 +139,20 @@ Public consumers should import through the package export map (`clairveiljs`, `c
 
 Minimal SDK usage examples live in [`examples/`](https://github.com/DELIGHT-LABS/clairveiljs/tree/main/examples). Start with [`examples/minimal-keplr-flow.js`](https://github.com/DELIGHT-LABS/clairveiljs/blob/main/examples/minimal-keplr-flow.js) for Keplr/Cosmos and [`examples/minimal-metamask-flow.js`](https://github.com/DELIGHT-LABS/clairveiljs/blob/main/examples/minimal-metamask-flow.js) for MetaMask/EVM. Both examples derive wallet privacy material, prepare a deposit, scan notes, prepare a transfer, and broadcast through the SDK surface. Keplr/Cosmos uses the canonical deposit route on `proverUrl` by default; `depositProofProvider` is an optional local/WASM override.
 
+### Maroo shielded addresses
+
+In a trusted wallet runtime, pass the EIP-1193 provider selected by the user. Use the MetaMask provider selected via EIP-6963 or `window.keplr.ethereum`. Keep the root signature and private material inside the wallet. A custody DApp requests the public address from custody.
+
+```js
+import { deriveMarooPrivacyMaterial } from "clairveiljs/evm";
+
+const { shieldedAddress } = await deriveMarooPrivacyMaterial({ provider });
+```
+
+Pass `account` to pin an already connected EOA. The helper checks the selected account before and after approval. It signs the UTF-8 text `clairveil-root-v1\naddress:<address>\npubkey:<pubKeyHex>` with LF separators and no trailing newline. Both fields encode the same 20 bytes, as `maroo` Bech32 and lowercase hex without `0x`. It verifies the signer and uses the 65-byte `r || s || v` signature with `v = 27/28` for the root seed. The EVM examples `runMinimalMetaMaskFlow` and `runMinimalKeplrEvmFlow` default to `maroo` / `clairs`.
+
+Maroo EVM uses `personal-sign-v1`. A wallet may return `v = 0/1` or `27/28`. Both inputs yield the same normalized signature. Compare the result with `marood tx privacy show-address --privacy-derivation personal-sign-v1` using the same EOA and deterministic signature. The [shared vectors](./fixtures/maroo-derivation-v1.json) cover both recovery bits. Use a separate note store per shielded address. For both wallets, pass the result of `await client.signEvmPrivacyRoot({ provider, account })` directly to `client.derivePrivacyAccount(signed)`. It includes `walletType: "evm"` even without a profile. On every EVM chain, direct derivation checks the 20-byte account against the Bech32 address and verifies and normalizes the signature. Maroo rejects Cosmos public keys and requires `personal_sign`. Keplr uses `signArbitrary` on other Cosmos chains.
+
 ## Experimental One-Proof BatchTransfer V1
 
 This surface is experimental and disabled by default. Enable it only after the downstream application has independently passed the required Go-fixture conformance suite and the five-shape localnet matrix:
@@ -552,8 +566,8 @@ export default async function createWallet(config) {
     async getPubKeyHex() {
       return "...";
     },
-    async signPrivacyRootBase64(messageBytes, context) {
-      return "...";
+    async signPrivacyRoot(messageBytes, context) {
+      return wallet.signBytes(messageBytes, context); // Uint8Array or 0x-prefixed hex
     },
     async signDirect(signDoc, context) {
       return { signed, signature };
@@ -647,7 +661,7 @@ prepared transaction.
 Browser-DApp `profile` is validated fail-closed against the Web client profile
 contract at construction. Supply the required common fields (`id`, `label`,
 `chainName`, wallet metadata, endpoints, denom/display metadata) and the
-transport-specific fields; EVM profiles require MetaMask plus `evmRpc`,
+transport-specific fields. EVM profiles require MetaMask or Keplr EVM plus `evmRpc`,
 `evmChainId`, `evmChainName`, precompile address, and both gas limits. Submit
 the resulting EVM transaction with `sendEvmTransaction({ wallet,
 transaction, ...reservationOptions })`, rather than calling the injected
@@ -762,11 +776,11 @@ import {
 } from "clairveiljs/evm";
 
 const wallet = createEip1193WalletAdapter({
-  provider: window.ethereum
+  provider
 });
 
 const evmClairveil = createClairveilEvmClient({
-  provider: window.ethereum,
+  provider,
   contractAddress: targetChainPrivacyContractAddress,
   chainId: "evm-privacy-local-1",
   accountPrefix: "clair",
@@ -834,7 +848,7 @@ evmAuthorizationProfile: {
 
 ```js
 const evmClairveil = createClairveilEvmClient({
-  provider: window.ethereum,
+  provider,
   contractAddress: targetChainPrivacyContractAddress,
   chainId: "evm-privacy-local-1",
   accountPrefix: "clair",
@@ -903,7 +917,7 @@ const wallet = createOfflineSignerWalletAdapter({
 
 - transparent `clair1...` address
 - transparent account pubkey bytes (`Keplr` normally provides a compressed secp256k1 pubkey)
-- a function that signs the Clairveil root message bytes
+- a `signPrivacyRoot` function that signs the Clairveil root message bytes and returns a `Uint8Array` or `0x`-prefixed hex string
 
 ```js
 const material = await clairveil.deriveWalletPrivacyMaterial(wallet);
@@ -976,7 +990,7 @@ const nextScan = await clairveil.scanWalletNotes({
 });
 ```
 
-High-level wallet and spend scans use only Clairveil's typed `privacy_scan` (`privacy-scan-v2`). The SDK persists and resumes the complete `(height, globalSequence, outputIndex)` cursor, requests unfiltered summaries so zero-output withdrawals can advance it safely, and fails closed when the endpoint is unavailable or a typed page is malformed. Low-level `scanNotes({ scanSource: "scan_events" })` and `fetchScanEvents(...)` remain diagnostic/compatibility APIs, but their results are never committed as a wallet balance cursor.
+High-level wallet and spend scans use only Clairveil's typed `privacy_scan` (`privacy-scan-v2`). The SDK persists and resumes the complete `(height, globalSequence, outputIndex)` cursor, requests unfiltered summaries so zero-output withdrawals can advance it safely, and fails closed when the endpoint is unavailable or a typed page is malformed. Low-level diagnostics can explicitly request `scan_events` or `privacy_events`. Requests never switch sources on failure. With no typed cursor or explicit starting position, wallet scans restart at height zero.
 
 For a one-proof transfer or withdraw, fetch all input paths from one verified root/height snapshot rather than mixing individual `merkle_path` responses:
 

@@ -9,7 +9,7 @@ import {
   cosmosSignDocBindingHash,
   createClairveilClient,
   createHttpProverAdapter,
-  normalizeDepositProofProviderResultV1
+  validateDepositProofResponseV1
 } from "clairveiljs";
 import {
   createOfflineSignerWalletAdapter,
@@ -324,7 +324,6 @@ test("optional E2E deposit prover receives only the frozen canonical request and
   let received;
   await callDepositProofProvider((...args) => {
     received = args;
-    return { proof_hex: "unused" };
   }, request, signal);
 
   assert.equal(received.length, 2);
@@ -418,7 +417,7 @@ async function loadWalletFromMnemonic(config) {
     signer,
     address: String(env.CLAIRVEIL_E2E_ADDRESS || "").trim() || undefined,
     accountPrefix: config.accountPrefix,
-    signPrivacyRootBase64: async () => signatureBase64
+    signPrivacyRoot: async () => Buffer.from(signatureBase64, "base64")
   });
 }
 
@@ -559,7 +558,7 @@ async function prepareDepositProof(
     assetDenom: requestedCoin.denom
   }).material;
   const request = buildDepositProofRequestV1({ material: depositMaterial });
-  const response = normalizeDepositProofProviderResultV1(
+  const response = validateDepositProofResponseV1(
     request,
     await callDepositProofProvider(depositProofProvider, request, signal)
   );
@@ -650,9 +649,10 @@ test("deposit E2E validates material before invoking the canonical proof provide
   };
 
   try {
+    const material = { address: "clair1test", rootSeed: new Uint8Array(32).fill(7) };
     const result = await prepareDepositProof(
       client,
-      { address: "clair1test", rootSeed: new Uint8Array(32).fill(7) },
+      material,
       "1uclair",
       config,
       async request => {
@@ -661,8 +661,12 @@ test("deposit E2E validates material before invoking the canonical proof provide
         assert.equal(Object.isFrozen(request), true);
         assert.equal(Object.isFrozen(request.payload), true);
         return {
-          note_commitment_hex: request.payload.note_commitment_hex,
-          proof_hex: canonicalEmptyDepositProofHex()
+          version: "v1",
+          proof: {
+            version: "v1",
+            note_commitment_hex: request.payload.note_commitment_hex,
+            proof_hex: canonicalEmptyDepositProofHex()
+          }
         };
       }
     );
@@ -671,6 +675,15 @@ test("deposit E2E validates material before invoking the canonical proof provide
     assert.equal(result.amount, "1uclair");
     assert.equal(result.denom, "uclair");
     assert.equal(result.depositMaterial.amount, "1uclair");
+    assert.equal(result.proofHex, canonicalEmptyDepositProofHex());
+    await assert.rejects(
+      prepareDepositProof(client, material, "1uclair", config, async request => ({
+        version: "v1",
+        note_commitment_hex: request.payload.note_commitment_hex,
+        proof_hex: canonicalEmptyDepositProofHex()
+      })),
+      /unknown JSON field/
+    );
   } finally {
     await client.disconnect();
   }

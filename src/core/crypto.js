@@ -1,7 +1,10 @@
 import { fromBech32, toBech32 } from "@cosmjs/encoding";
 import sha3 from "js-sha3";
+import { verifyEvmRootSignature } from "./evm-root.js";
 import {
   aesGcmDecrypt,
+  base64FromBytes,
+  bytes,
   bytesFromBase64,
   bytesFromHex as rawBytesFromHex,
   hexFromBytes as rawHexFromBytes,
@@ -356,24 +359,47 @@ export function derivePubKeyFromScalar(scalar) {
   return scalarMultiply(CURVE_BASE, scalar);
 }
 
+// EVM root messages put the 20-byte account in the public key field.
+// Cosmos signArbitrary messages carry the actual wallet public key.
+function isEvmRootKey(pubKeyHex) {
+  return pubKeyHex.length === 40;
+}
+
 export function buildRootSigningMessage(address, pubKeyHex) {
+  const key = normalizeHex(pubKeyHex, "pubKeyHex");
+  if (/^maroo1/i.test(String(address).trim()) && !isEvmRootKey(key)) {
+    throw new Error("Maroo personal_sign requires the matching 20-byte EVM account");
+  }
+  if (isEvmRootKey(key)) {
+    const prefix = normalizeBech32Prefix(String(address).split("1", 1)[0], "account prefix");
+    if (address !== toBech32(prefix, bytesFromHex(key))) {
+      throw new Error("personal_sign requires the matching Bech32 address and 20-byte EVM account");
+    }
+  }
   return [
     rootSigningDomain,
     `address:${address}`,
-    `pubkey:${normalizeHex(pubKeyHex, "pubKeyHex")}`
+    `pubkey:${key}`
   ].join("\n");
 }
 
-export function computeRootSeed(address, pubKeyBytes, signatureBytes) {
+function deriveSignedRoot(address, pubKeyBytes, signatureBytes) {
   const pubKeyHex = hexFromBytes(pubKeyBytes);
-  const signatureHex = hexFromBytes(signatureBytes);
+  const signingMessage = buildRootSigningMessage(address, pubKeyHex);
+  const signature = isEvmRootKey(pubKeyHex)
+    ? verifyEvmRootSignature(utf8Bytes(signingMessage), signatureBytes, pubKeyHex)
+    : signatureBytes;
   const material = [
     `${rootSigningDomain}/root`,
     `address:${address}`,
     `pubkey:${pubKeyHex}`,
-    `signature:${signatureHex}`
+    `signature:${hexFromBytes(signature)}`
   ].join("\n");
-  return sha256(material);
+  return { rootSeed: sha256(material), pubKeyHex, signingMessage, signature };
+}
+
+export function computeRootSeed(address, pubKeyBytes, signatureBytes) {
+  return deriveSignedRoot(address, pubKeyBytes, bytes(signatureBytes)).rootSeed;
 }
 
 export function deriveDomainSeed(rootSeed, domain) {
@@ -496,18 +522,17 @@ export function derivePrivacyMaterial({ address, pubKeyHex, signatureBase64, shi
   if (signatureBytes.length === 0) {
     throw new Error("signatureBase64 must decode to bytes");
   }
-  const normalizedPubKeyHex = hexFromBytes(pubKeyBytes);
-  const signingMessage = buildRootSigningMessage(address, normalizedPubKeyHex);
-  const rootSeed = computeRootSeed(address, pubKeyBytes, signatureBytes);
+  const { rootSeed, pubKeyHex: normalizedPubKeyHex, signingMessage, signature } =
+    deriveSignedRoot(address, pubKeyBytes, signatureBytes);
   const disclosure = deriveDisclosureKeys(rootSeed);
   return {
     address,
     pubKeyHex: normalizedPubKeyHex,
-    signatureBase64,
+    signatureBase64: base64FromBytes(signature),
     signingMessage,
     rootSeed,
     rootSeedHex: hexFromBytes(rootSeed),
-    rootSignatureHash: sha256Hex(signatureBytes),
+    rootSignatureHash: sha256Hex(signature),
     shieldedAddress: deriveShieldedAddress(rootSeed, { shieldedPrefix }),
     disclosureScalar: disclosure.scalar,
     disclosureScalarHex: disclosure.scalarHex,

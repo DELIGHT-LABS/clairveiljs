@@ -312,11 +312,11 @@ export interface PrivacyScanOptions extends PrivacyEventsQuery {
   /** Durable typed-page state returned by nextPrivacyScanOptions. */
   validationStateSnapshot?: PrivacyScanValidationStateSnapshotV2;
   validation_state_snapshot?: PrivacyScanValidationStateSnapshotV2;
-  scanSource?: "privacy_scan" | "scan_events" | "privacy_events" | string;
-  scan_source?: "privacy_scan" | "scan_events" | "privacy_events" | string;
-  /** Fail closed instead of falling back when privacy-scan-v2 is unavailable. */
-  strictPrivacyScan?: boolean;
-  strict_privacy_scan?: boolean;
+  scanSource?: "privacy_scan" | "scan_events" | "privacy_events";
+  scan_source?: "privacy_scan" | "scan_events" | "privacy_events";
+  /** A scan never switches sources when a request fails. */
+  strictPrivacyScan?: true;
+  strict_privacy_scan?: true;
 }
 
 /**
@@ -380,25 +380,15 @@ export interface CommitmentPathsAtRootQuery {
   snapshot_height?: Uint64CursorInput;
 }
 
+/** Latest chain block time in whole Unix seconds. */
 export type RelayChainTimeInput =
   | { chainNowUnix: number; chain_now_unix?: number }
   | { chainNowUnix?: number; chain_now_unix: number };
 
-type CosmosRelayWithdrawRelayOptions = Omit<RelayWithdrawRelayOptions, "chainNowUnix"> & (
-  | {
-      chainNowUnix: number;
-      /** @deprecated Use chainNowUnix with the latest chain block time. */
-      nowUnix?: number;
-    }
-  | {
-      chainNowUnix?: number;
-      /** @deprecated Use chainNowUnix with the latest chain block time. */
-      nowUnix: number;
-    }
-);
+type CosmosRelayWithdrawRelayOptions = Omit<RelayWithdrawRelayOptions, "chainNowUnix"> & RelayChainTimeInput;
 
 export interface PrivacyEventsCursor {
-  source?: "privacy_scan" | "scan_events" | "privacy_events" | string;
+  source?: "privacy_scan" | "scan_events" | "privacy_events";
   after?: { height?: Uint64CursorValue; globalSequence?: Uint64CursorValue; global_sequence?: Uint64CursorValue; outputIndex?: number; output_index?: number };
   next_cursor?: { height?: Uint64CursorValue; globalSequence?: Uint64CursorValue; global_sequence?: Uint64CursorValue; outputIndex?: number; output_index?: number };
   /** Validated state persisted with a partial privacy_scan cursor. */
@@ -435,7 +425,7 @@ export interface PrivacyScanResumeOptions {
   outputLimit?: number;
   eventLimit?: number | Uint64CursorValue;
   maxEncodedBytes?: Uint64CursorValue;
-  scanSource?: "privacy_scan" | "scan_events" | "privacy_events" | string;
+  scanSource?: "privacy_scan" | "scan_events" | "privacy_events";
   maxPages?: number;
   validationStateSnapshot?: PrivacyScanValidationStateSnapshotV2;
   includeFoundNotes?: boolean;

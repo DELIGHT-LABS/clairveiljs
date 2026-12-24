@@ -4,10 +4,17 @@ import {
   createHttpProverAdapter,
   createKeplrWalletAdapter,
   LocalStorageNoteStore,
-  normalizeDepositProofProviderResultV1,
-  parseCoin
+  parseCoin,
+  validateDepositProofResponseV1
 } from "clairveiljs";
 
+import { runMinimalEvmFlow } from "./minimal-metamask-flow.js";
+
+export function runMinimalKeplrEvmFlow({ keplr = window.keplr, ...options }) {
+  return runMinimalEvmFlow({ ...options, provider: keplr?.ethereum, wallet: "keplr" });
+}
+
+// Cosmos chains use signArbitrary. For Maroo use runMinimalKeplrEvmFlow.
 export async function runMinimalClairveilFlow({
   keplr = window.keplr,
   chainId = "clairveil-local-1",
@@ -72,7 +79,7 @@ export async function runMinimalClairveilFlow({
   const provider = typeof depositProofProvider === "function"
     ? depositProofProvider
     : proverAdapter.proveDeposit.bind(proverAdapter);
-  const depositResponse = normalizeDepositProofProviderResultV1(
+  const depositResponse = validateDepositProofResponseV1(
     depositRequest,
     await provider(depositRequest)
   );

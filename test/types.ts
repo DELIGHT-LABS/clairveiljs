@@ -261,7 +261,6 @@ import type { PreparedBatchTransferPayload } from "clairveiljs/batch-transfer";
 import {
   clairveilConformanceBundleVersion,
   noteReservationContractVersionV3,
-  supportedClairveilRelease,
   validateNoteReservationContractV3,
   runClairveilConformanceFixtures,
   type NoteReservationContractV3
@@ -328,9 +327,9 @@ import {
   createClairveilEvmClient,
   createEvmContractAdapter,
   createEip1193WalletAdapter,
-  defaultEvmPrivacyPrecompileAddress,
+  deriveMarooPrivacyMaterial,
   evmAddressToBech32,
-  evmPrivacyPrecompileAddress,
+  evmPrivacyPrecompileAbi,
   type Eip1193WalletAdapter,
   functionSelector
 } from "clairveiljs/evm";
@@ -354,8 +353,8 @@ const validatedCanonicalProofFrame: Uint8Array = validateCanonicalGroth16ProofBy
 );
 void validatedCanonicalProofFrame;
 const testPrivacyContractAddress = "0x0000000000000000000000000000000000000900";
-const legacyConformanceBundleLabel: typeof clairveilConformanceBundleVersion = supportedClairveilRelease;
-void legacyConformanceBundleLabel;
+const conformanceBundleLabel: "v0.3.1" = clairveilConformanceBundleVersion;
+void conformanceBundleLabel;
 const decodedCosmosWithdraw = MsgWithdraw.decode(new Uint8Array());
 const decodedCosmosWithdrawRecipient: string = decodedCosmosWithdraw.recipient;
 const clairveilRegistry = createClairveilRegistry();
@@ -465,6 +464,13 @@ declare const exactDepositRequestForTypes: DepositProofRequestV1;
 declare const depositSignalForTypes: AbortSignal;
 void canonicalDepositHttpProvider(exactDepositRequestForTypes, {
   signal: depositSignalForTypes
+}).then(response => {
+  void response.proof.proof_hex;
+  void response.proof.note_commitment_hex;
+  // @ts-expect-error Cosmos deposit proofs only expose nested fields.
+  void response.proof_hex;
+  // @ts-expect-error The commitment also belongs to the nested proof.
+  void response.note_commitment_hex;
 });
 void canonicalDepositHttpProvider({
   request: exactDepositRequestForTypes,
@@ -811,15 +817,15 @@ const prefixedHexRootSigner: WalletAdapterLike = {
   pubKeyHex: "02".padEnd(66, "0"),
   signPrivacyRoot: () => "0xabc"
 };
-const explicitBase64RootSigner: WalletAdapterLike = {
+const byteRootSigner: WalletAdapterLike = {
   address: "demo1example",
   pubKeyHex: "02".padEnd(66, "0"),
-  signPrivacyRoot: async () => ({ signatureBase64: "AQID" })
+  signPrivacyRoot: async () => new Uint8Array([1, 2, 3])
 };
 const unprefixedStringRootSigner: WalletAdapterLike = {
   address: "demo1example",
   pubKeyHex: "02".padEnd(66, "0"),
-  // @ts-expect-error signPrivacyRoot plain strings are ambiguous; use 0x-prefixed hex or signatureBase64.
+  // @ts-expect-error signPrivacyRoot plain strings are ambiguous; use 0x-prefixed hex or bytes.
   signPrivacyRoot: async () => "ab".repeat(64)
 };
 const eip1193Wallet = createEip1193WalletAdapter({
@@ -828,6 +834,15 @@ const eip1193Wallet = createEip1193WalletAdapter({
   }
 });
 const eip1193WalletAdapterLike: WalletAdapterLike = eip1193Wallet;
+async function deriveMarooAccount(keplr: import("@keplr-wallet/types").Keplr) {
+  const { address, signatureBase64, pubKeyHex } = await deriveMarooPrivacyMaterial({ provider: keplr.ethereum });
+  const client = createClairveilBrowserDappClient({ profile: keplrEvmProfile });
+  const signed = await client.signEvmPrivacyRoot({ provider: keplr.ethereum, account: "0x" + pubKeyHex });
+  signed.walletType satisfies "evm";
+  client.derivePrivacyAccount(signed);
+  return { address, signatureBase64, pubKeyHex } satisfies Record<string, string>;
+}
+void deriveMarooAccount;
 const eip1193TypedWallet: Eip1193WalletAdapter = eip1193Wallet;
 const evmPreparationWallet: Pick<Eip1193WalletAdapter, "getChainId"> = eip1193Wallet;
 const cosmos = createClairveilClient({
@@ -899,6 +914,8 @@ const adapterOnlyBrowserClient = new ClairveilBrowserDappClient({
   profile: adapterOnlyEvmProfile,
   privacyStateAdapter
 });
+const keplrEvmProfile: BrowserEvmPrivacyStateAdapterProfile = { ...adapterOnlyEvmProfile, wallet: "keplr", accountPrefix: "maroo" };
+void keplrEvmProfile;
 const adapterOnlyBrowserStateAdapter: Readonly<PrivacyStateAdapter> | null = adapterOnlyBrowserClient.privacyStateAdapter;
 const adapterOnlyClient = createClairveilClient({
   chainId: "evm-only-1",
@@ -1118,6 +1135,7 @@ const customEvmContractAdapter = createEvmContractAdapter({
     event: "CustomPrivacyOperation"
   })
 });
+evmPrivacyPrecompileAbi satisfies NonNullable<typeof customEvmContractAdapter.abi>;
 createClairveilBrowserDappClient({
   profile: {
     id: "demo-custom-evm",
@@ -1746,13 +1764,13 @@ void cosmosWithdrawPayload;
 void cosmosWithdrawMessage;
 void evmWithdrawPayload;
 const cosmosRelayWithdrawResult: Promise<PreparedCosmosRelayWithdraw> = dappClient.prepareRelayWithdraw(cosmosRelayWithdrawInput);
-const legacyTimeRelayWithdrawResult: Promise<PreparedCosmosRelayWithdraw> = dappClient.prepareRelayWithdraw({
+const snakeTimeRelayWithdrawResult: Promise<PreparedCosmosRelayWithdraw> = dappClient.prepareRelayWithdraw({
   ...walletIdentity,
   amount: "1udemo",
   recipient: "demo1recipient",
-  nowUnix: 4102444800
+  chain_now_unix: 4102444800
 });
-void legacyTimeRelayWithdrawResult;
+void snakeTimeRelayWithdrawResult;
 const evmProfileRelayWithdrawResult: Promise<PreparedEvmRelayWithdraw> = evmProfileDappClient.prepareRelayWithdraw({
   ...walletIdentity,
   evmWallet: evmPreparationWallet,
@@ -2122,14 +2140,16 @@ cosmos.broadcastSignedTx(
 cosmos.buildRelayWithdrawMessageFromPayload({
   payload: relayBroadcastPayload,
   relayer: "demo1relayer",
-  nowUnix: 4102444800
+  chainNowUnix: 4102444800
 });
 cosmos.createRelayWithdrawSignDoc({
   payload: relayBroadcastPayload,
   relayer: "demo1relayer",
   pubKeyHex: "02".padEnd(66, "0"),
-  nowUnix: 4102444800
+  chain_now_unix: 4102444800
 });
+// @ts-expect-error Relay messages require the latest chain block time.
+cosmos.buildRelayWithdrawMessageFromPayload({ payload: relayBroadcastPayload, relayer: "demo1relayer", nowUnix: 4102444800 });
 cosmos.broadcastSignedTx(
   { bodyBytes: "" as never, authInfoBytes: "" as never, signature: "" as never },
   // @ts-expect-error relay Cosmos broadcasts require authoritative chain time at the submission boundary.
@@ -2220,7 +2240,7 @@ async function browserDappTypeSmoke() {
     payload: relayWithdraw.payload,
     address: "demo1relayer",
     pubKeyHex: "02".padEnd(66, "0"),
-    now_unix: 4102444800
+    chain_now_unix: 4102444800
   });
   const relaySignDoc = await relaySignDocResult;
   const relaySigner: string = relaySignDoc.relayer;
@@ -2340,11 +2360,7 @@ evm.buildWithdrawTransaction({
 });
 evm.buildWithdrawTransaction({
   payload: relayPayloadForTypeCheck,
-  nowUnix: 4102444800
-});
-evm.buildWithdrawTransaction({
-  payload: relayPayloadForTypeCheck,
-  now_unix: 4102444800
+  chain_now_unix: 4102444800
 });
 evm.buildWithdrawTransaction({
   message: evmExistingWithdrawMessage,
@@ -2352,6 +2368,8 @@ evm.buildWithdrawTransaction({
 });
 // @ts-expect-error Relay payload builds require an explicit chain time.
 evm.buildWithdrawTransaction({ payload: relayPayloadForTypeCheck });
+// @ts-expect-error A direct withdraw timestamp cannot validate a relay payload.
+evm.buildWithdrawTransaction({ payload: relayPayloadForTypeCheck, now_unix: 4102444800 });
 
 async function evmTransactionTypeSmoke() {
   const transfer = await evmTransferTransactionResult;

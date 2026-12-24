@@ -17,9 +17,7 @@ import {
   encodeEvmPrivacyTransferWithAuthorization,
   encodeEvmPrivacyWithdrawWithAuthorization,
   evmPrivacyPrecompileAbi,
-  evmPrivacyPrecompileAddress,
   functionSelector,
-  defaultEvmPrivacyPrecompileAddress,
   defaultEncodeEvmTransfer
 } from "clairveiljs/evm";
 
@@ -45,7 +43,8 @@ test("generic ABI encoding supports canonical boolean words", () => {
 });
 
 test("generic EVM clients require the target chain privacy contract address", () => {
-  assert.equal(defaultEvmPrivacyPrecompileAddress, evmPrivacyPrecompileAddress);
+  const client = createClairveilEvmClient({ contractAddress: testPrivacyContractAddress });
+  assert.equal(client.contract.contractAddress, testPrivacyContractAddress);
   assert.throws(
     () => createClairveilEvmClient(),
     /requires contractAddress or contractAdapter\.contractAddress/

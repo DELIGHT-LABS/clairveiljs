@@ -63,7 +63,7 @@ Cosmos와 EVM profile은 아래 필드를 모두 가진다.
 | --- | --- |
 | `id` | 영문·숫자로 시작하는 1~128자의 ID. `A-Z`, `a-z`, `0-9`, `.`, `_`, `-`만 사용 |
 | `label`, `chainName` | 사용자에게 표시할 1~128자 문자열 |
-| `transport` / `wallet` | `cosmos` / `keplr` 또는 `evm` / `metamask` 조합 |
+| `transport` / `wallet` | `cosmos` / `keplr`, `evm` / `metamask` 또는 `evm` / `keplr` 조합. 마루 EVM은 `accountPrefix: "maroo"`와 `shieldedPrefix: "clairs"`를 사용합니다. |
 | `chainId` | Clairveil protocol domain과 Cosmos sign doc에 사용하는 chain ID |
 | `rpc` | Clairveil chain의 Comet RPC base URL |
 | `rest` | 주 Clairveil REST base URL |

@@ -255,10 +255,13 @@ Cosmos browser client에 `proverUrl`만 제공하고 adapter나 exact deposit UR
 Local/WASM prover나 사내 인증·queue contract를 쓰려면 adapter를 직접 주입한다.
 Automatic cross-endpoint failover는 계속 비활성화다.
 
-Cosmos profile의 exact `depositProofUrl`은 `createHttpDepositProofProviderV1`로
-해석한다. 이름에 version이 없는 `createHttpDepositProofProvider`는 기존
-EVM/product-specific integration을 위해 legacy flat wire를 의도적으로
-유지하므로 Core v0.4.0 Cosmos prover client로 사용하면 안 된다.
+Cosmos profile의 `depositProofUrl`에는 `createHttpDepositProofProviderV1`을 사용한다.
+HTTP와 로컬/WASM provider는 모두 `DepositProofResponseV1`을 반환한다.
+`validateDepositProofResponseV1(request, response)`로 검증한 결과에서
+`proof.proof_hex`와 `proof.note_commitment_hex`를 읽는다. Cosmos는 두 필드가
+최상위에 있는 평면 응답을 거부한다. EVM과 제품별 연동용
+`createHttpDepositProofProvider`는 별도의 평면 응답을 사용한다.
+브라우저 EVM 제공자는 입금 자료와 함께 `note_json`과 `note_commitment_hex`를 받는다.
 
 ## Clairveil Chain REST 조회 매핑
 
@@ -267,7 +270,7 @@ EVM/product-specific integration을 위해 legacy flat wire를 의도적으로
 | SDK 메서드 | HTTP | Clairveil REST route | 용도 |
 | --- | --- | --- | --- |
 | `fetchPrivacyEvents(...)` | GET | `/clairveil/privacy/v1/events` | raw privacy event 진단 page |
-| `fetchScanEvents(...)` | GET | `/clairveil/privacy/v1/scan_events` | 저수준 compatibility/debugging sequence-cursor page; 고수준 wallet/spend scan은 이 endpoint로 fallback하지 않음 |
+| `fetchScanEvents(...)` | GET | `/clairveil/privacy/v1/scan_events` | 명시적으로 요청한 진단용 sequence-cursor 페이지 |
 | `fetchPrivacyScan(...)`, `queryPrivacyScan(...)` | POST | `/clairveil/privacy/v1/privacy_scan` | `privacy-scan-v2` typed summary/output와 완전한 cursor |
 | `fetchTreeState()` | GET | `/clairveil/privacy/v1/tree_state` | 현재 Merkle root, leaf count, depth |
 | `fetchCommitmentInfo(...)` | GET | `/clairveil/privacy/v1/commitment/{commitment_hex}` | commitment 존재와 leaf 위치 |
@@ -282,7 +285,7 @@ EVM/product-specific integration을 위해 legacy flat wire를 의도적으로
 | `fetchAssetByDenom(...)`, `queryAssetByDenom(...)` | GET | `/clairveil/privacy/v1/assets/by_denom/{canonical_denom=**}` | canonical denom → asset ID. SDK는 canonical denom을 URL encode해 치환 |
 | `fetchAssetByID(...)`, `queryAssetByID(...)` | GET | `/clairveil/privacy/v1/assets/by_id/{asset_id_hex}` | asset ID → canonical denom |
 
-`scanWalletNotes(...)`와 모든 고수준 spend 준비는 event filter 없이 typed `privacy_scan`만 사용한다. Endpoint가 없거나 typed response가 malformed이면 fail-closed하며 wallet cursor를 전진시키거나 다른 source cursor로 교체하지 않는다. `scanNotes({ scanSource: "scan_events" })`와 `fetchScanEvents(...)`는 저수준 진단/호환 surface로 남는다. Wallet은 wire의 `(height, global_sequence, output_index)` 전체 cursor를 사용하고, 해당 cursor까지의 모든 output과 nullifier 상태가 durable하게 반영된 뒤 같은 transaction에서 cursor를 commit해야 한다.
+`scanWalletNotes(...)`와 모든 고수준 spend 준비는 event filter 없이 typed `privacy_scan`만 사용한다. Endpoint가 없거나 typed response가 malformed이면 fail-closed하며 wallet cursor를 전진시키거나 다른 source cursor로 교체하지 않는다. `scanNotes({ scanSource: "scan_events" })`와 `fetchScanEvents(...)`는 진단용으로 직접 호출할 수 있다. 실패 시 다른 API로 전환하지 않는다. Wallet은 wire의 `(height, global_sequence, output_index)` 전체 cursor를 사용하고, 해당 cursor까지의 모든 output과 nullifier 상태가 durable하게 반영된 뒤 같은 transaction에서 cursor를 commit해야 한다.
 
 `commitment_paths_at_root`는 요청한 root/height와 정확히 같은 snapshot의 path만 사용한다. Current-root path는 persisted incremental node를 읽으므로 online historical-rebuild budget을 소비하지 않는다. Non-current historical public query는 complete root/count/height metadata를 요구하며 최대 1,024 leaves, keeper process당 동시 rebuild 2개로 제한된다. 한계를 넘으면 `ResourceExhausted`가 반환되며 current root 또는 trusted local historical-path index를 사용해야 한다. 별도 offline recovery/export 상한은 `MaxMerkleRebuildLeaves = 1,048,576`이다. Remote historical root/path 요청은 provider에게 wallet의 시점과 관심 state를 노출한다.
 
@@ -298,7 +301,7 @@ Nullifier와 Merkle path 요청은 spend 대상의 linkage를 query provider에 
 | EVM prepare preflight | read-only `eth_chainId` | configured `evmRpc`와 연결 wallet network를 각각 확인 |
 | `sendEvmTransaction(...)` | wallet `eth_sendTransaction` | transaction 권한은 EIP-1193 wallet 또는 relayer에 있음 |
 | `waitForEvmTransaction(...)` | read-only `eth_getTransactionReceipt`, `eth_getTransactionByHash`, `eth_chainId`; 정책에 따라 `eth_blockNumber`, `eth_getBlockByNumber` | prepared request·sender를 받아 receipt, hash/from/to/input/value/network, action별 privacy event와 명시적으로 선택한 finality policy를 검증. Policy가 없으면 fail-closed하며 depth/safe/finalized 정책은 canonical inclusion block hash를 재검증 |
-| relay expiry 검증용 chain time | caller가 최신 chain block time 제공 | README의 latest-block REST helper는 예시이며 SDK 고정 relayer API가 아님 |
+| 릴레이 만료 시각 검증 | 최신 블록 시각을 Unix 초 단위로 `chainNowUnix`에 전달 | `prepareRelayWithdraw`, `buildRelayWithdrawMessageFromPayload`, `createRelayWithdrawSignDoc`과 릴레이 payload를 받는 EVM `buildWithdrawTransaction`은 `chain_now_unix`도 지원한다. |
 
 Privacy scan, circuit, asset, Merkle path, nullifier 같은 Clairveil module 조회는 기본적으로 configured Clairveil REST endpoint를 사용한다. EVM 체인은 완전한 `PrivacyStateAdapter`를 주입해 같은 조회를 contract getter나 indexer로 대체할 수 있다. 이 경우 같은 constructor 호출에 adapter를 함께 전달한 런타임 EVM profile만 Cosmos `rpc`/`rest`를 생략할 수 있다. Adapter read도 `queryTimeoutMs`와 동일 adapter 내부의 bounded `queryRetry`를 적용한다. 직렬화되는 `BrowserWalletProfile`과 `ClairveilWebClientConfig`는 완전한 배포 계약이므로 두 endpoint를 계속 요구하고, Cosmos profile도 항상 `rpc`와 `rest`가 필수다. SDK의 typed scan·circuit·asset·Merkle·reserve 검증은 adapter 경계 뒤에서도 그대로 적용된다. `evmRpc`는 network ID, receipt와 finality/reorg 검증 등 EVM JSON-RPC 조회에 사용한다.
 

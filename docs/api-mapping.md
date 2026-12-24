@@ -245,11 +245,13 @@ its canonical deposit route. Inject an adapter directly for a local/WASM prover
 or an internal authentication/queue contract. Automatic cross-endpoint
 failover remains disabled.
 
-A Cosmos profile's exact `depositProofUrl` is resolved with
-`createHttpDepositProofProviderV1`. The unversioned
-`createHttpDepositProofProvider` name intentionally retains its legacy flat
-wire for existing EVM and product-specific integrations; do not use it as a
-Core v0.4.0 Cosmos prover client.
+A Cosmos profile's exact `depositProofUrl` uses `createHttpDepositProofProviderV1`.
+HTTP and local/WASM providers both return `DepositProofResponseV1`. Use
+`validateDepositProofResponseV1(request, response)` and read the validated
+`proof.proof_hex` and `proof.note_commitment_hex` fields. Cosmos rejects flat
+responses. The separate `createHttpDepositProofProvider` endpoint uses a flat
+response for EVM and product-specific integrations. Browser EVM providers receive
+`note_json` and `note_commitment_hex` alongside the deposit material.
 
 ## Clairveil chain REST query mapping
 
@@ -258,7 +260,7 @@ The routes below are the contracts shared by the HTTP annotations in [Query prot
 | SDK method | HTTP | Clairveil REST route | Purpose |
 | --- | --- | --- | --- |
 | `fetchPrivacyEvents(...)` | GET | `/clairveil/privacy/v1/events` | Raw privacy-event diagnostic page |
-| `fetchScanEvents(...)` | GET | `/clairveil/privacy/v1/scan_events` | Low-level compatibility/debugging sequence-cursor page; high-level wallet and spend scans never fall back to it |
+| `fetchScanEvents(...)` | GET | `/clairveil/privacy/v1/scan_events` | Sequence-cursor page for explicit diagnostics |
 | `fetchPrivacyScan(...)`, `queryPrivacyScan(...)` | POST | `/clairveil/privacy/v1/privacy_scan` | `privacy-scan-v2` typed summary/output and complete cursor |
 | `fetchTreeState()` | GET | `/clairveil/privacy/v1/tree_state` | Current Merkle root, leaf count, and depth |
 | `fetchCommitmentInfo(...)` | GET | `/clairveil/privacy/v1/commitment/{commitment_hex}` | Commitment existence and leaf position |
@@ -273,7 +275,7 @@ The routes below are the contracts shared by the HTTP annotations in [Query prot
 | `fetchAssetByDenom(...)`, `queryAssetByDenom(...)` | GET | `/clairveil/privacy/v1/assets/by_denom/{canonical_denom=**}` | Canonical denom → asset ID. The SDK URL-encodes the canonical denom for substitution. |
 | `fetchAssetByID(...)`, `queryAssetByID(...)` | GET | `/clairveil/privacy/v1/assets/by_id/{asset_id_hex}` | Asset ID → canonical denom |
 
-`scanWalletNotes(...)` and all high-level spend preparation use only typed `privacy_scan`, without event filters. An unavailable endpoint or malformed typed response fails closed and does not advance or replace the wallet cursor. `scanNotes({ scanSource: "scan_events" })` and `fetchScanEvents(...)` remain low-level diagnostic/compatibility surfaces. The wallet uses the complete `(height, global_sequence, output_index)` wire cursor and must commit it in the same transaction only after every output and nullifier state up to that cursor is durably reflected.
+`scanWalletNotes(...)` and all high-level spend preparation use only typed `privacy_scan`, without event filters. An unavailable endpoint or malformed typed response fails closed and does not advance or replace the wallet cursor. `scanNotes({ scanSource: "scan_events" })` and `fetchScanEvents(...)` are explicit diagnostic requests. A failed request never switches endpoints. The wallet uses the complete `(height, global_sequence, output_index)` wire cursor and must commit it in the same transaction only after every output and nullifier state up to that cursor is durably reflected.
 
 `commitment_paths_at_root` uses paths from a snapshot with exactly the requested root/height. Current-root paths read persisted incremental nodes and do not consume the online historical-rebuild budget. A non-current historical public query requires complete root/count/height metadata and is limited to 1,024 leaves and two concurrent rebuilds per keeper process. Beyond those limits it returns `ResourceExhausted`; use the current root or a trusted local historical-path index. The separate offline recovery/export limit is `MaxMerkleRebuildLeaves = 1,048,576`. A remote historical root/path request reveals the wallet's time and state of interest to the provider.
 
@@ -289,7 +291,7 @@ Nullifier and Merkle-path requests can reveal spend linkage to a query provider.
 | EVM prepare preflight | Read-only `eth_chainId` | Checks configured `evmRpc` and the connected wallet network separately |
 | `sendEvmTransaction(...)` | Wallet `eth_sendTransaction` | Transaction authority belongs to the EIP-1193 wallet or relayer |
 | `waitForEvmTransaction(...)` | Read-only `eth_getTransactionReceipt`, `eth_getTransactionByHash`, and `eth_chainId`; policy-dependent `eth_blockNumber` and `eth_getBlockByNumber` | Given the prepared request and sender, verifies the receipt, hash/from/to/input/value/network identity, action-specific privacy event, and explicit finality policy. It fails closed without a policy; depth/`safe`/`finalized` policies recheck the canonical inclusion-block hash. |
-| Chain time for relay expiry validation | Caller supplies the latest chain block time | The README latest-block REST helper is an example, not a fixed SDK relayer API |
+| Chain time for relay expiry validation | Pass the latest block time in Unix seconds as `chainNowUnix` | `prepareRelayWithdraw`, `buildRelayWithdrawMessageFromPayload`, `createRelayWithdrawSignDoc` and EVM `buildWithdrawTransaction` with a relay payload also accept `chain_now_unix`. |
 
 Privacy scan, circuit, asset, Merkle path, and nullifier queries use the configured Clairveil REST endpoint by default. An EVM chain may inject a complete `PrivacyStateAdapter` to provide the same reads through contract getters or an indexer. Only a runtime EVM profile that receives the adapter in the same constructor call may omit Cosmos `rpc` and `rest`; serialized `BrowserWalletProfile` and `ClairveilWebClientConfig` values remain complete deployment contracts and continue to require both endpoints. Adapter reads use `queryTimeoutMs` and bounded `queryRetry` within the same adapter without silently switching providers. The SDK applies the same typed-scan, circuit, asset, Merkle, and reserve validation behind the adapter boundary. `evmRpc` is used for network identity, receipts, finality, and reorg verification.
 

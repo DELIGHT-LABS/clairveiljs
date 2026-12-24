@@ -63,7 +63,7 @@ Cosmos and EVM profiles both contain the following fields.
 | --- | --- |
 | `id` | An ID of 1–128 characters that starts with an English letter or digit and uses only `A-Z`, `a-z`, `0-9`, `.`, `_`, and `-` |
 | `label`, `chainName` | 1–128 character strings shown to the user |
-| `transport` / `wallet` | `cosmos` / `keplr` or `evm` / `metamask` combination |
+| `transport` / `wallet` | `cosmos` / `keplr`, `evm` / `metamask` or `evm` / `keplr`. Maroo EVM requires `accountPrefix: "maroo"` and `shieldedPrefix: "clairs"`. |
 | `chainId` | Chain ID used for the Clairveil protocol domain and Cosmos sign docs |
 | `rpc` | Comet RPC base URL for the Clairveil chain |
 | `rest` | Primary Clairveil REST base URL |

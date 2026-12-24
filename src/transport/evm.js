@@ -16,28 +16,23 @@ import {
   validateRelayWithdrawPayload
 } from "../privacy/payload.js";
 import {
+  buildRootSigningMessage,
   defaultShieldedPrefix,
+  derivePrivacyMaterial,
   bytesFromHex,
   hexFromBytes,
   normalizeBech32Prefix,
   normalizeHex
 } from "../core/crypto.js";
-import { sha256Hex } from "../core/browser-crypto.js";
+import { base64FromBytes, sha256Hex, utf8Bytes } from "../core/browser-crypto.js";
+import { verifyEvmRootSignature } from "../core/evm-root.js";
+import { equalBytes } from "../core/encoding.js";
 import {
   getBroadcastReservationRecords,
   recheckReservedInputNullifiers
 } from "../privacy/reservation.js";
 
 export * from "./evm-finality.js";
-
-/**
- * @deprecated Resolve the privacy contract address from the active chain
- * configuration. This compatibility export is never used as an implicit
- * client default.
- */
-export const evmPrivacyPrecompileAddress = "0x100000000000000000000000000000000000000b";
-/** @deprecated Use an explicit chain-configured contractAddress. */
-export const defaultEvmPrivacyPrecompileAddress = evmPrivacyPrecompileAddress;
 
 const { keccak_256: keccak256 } = sha3;
 const zeroWord = "0".repeat(64);
@@ -691,8 +686,6 @@ export const evmPrivacyPrecompileAbi = Object.freeze([
     { name: "outputCount", type: "uint8", indexed: false }
   ])
 ]);
-/** Retained as a compatibility export; deposit is already payable in the canonical ABI. */
-export const evmPrivacyPrecompilePayableDepositAbi = evmPrivacyPrecompileAbi;
 
 export function normalizeEvmAddress(value, label = "EVM address") {
   const hex = strip0x(value).toLowerCase();
@@ -1772,37 +1765,69 @@ export function verifyEvmPrivacyReceipt({ transaction, receipt, sender, contract
   return Object.freeze({ verified: true, event: expectation.event, operation: evmTransactionMetadata(transaction).operation });
 }
 
+function marooRootIdentity(evmAddress) {
+  const address = evmAddressToBech32(evmAddress, "maroo");
+  const pubKeyHex = evmAddress.slice(2);
+  return { address, pubKeyHex, message: utf8Bytes(buildRootSigningMessage(address, pubKeyHex)) };
+}
+
+async function connectedAccounts(provider, method = "eth_accounts") {
+  const accounts = await provider.request({ method, params: [] });
+  if (!Array.isArray(accounts) || typeof accounts[0] !== "string") throw new Error("EVM wallet returned no accounts");
+  return accounts.map(account => normalizeEvmAddress(account));
+}
+
+async function assertRootAccount(provider, address, allowSecondary) {
+  const accounts = await connectedAccounts(provider);
+  if (allowSecondary ? !accounts.includes(address) : accounts[0] !== address) {
+    throw new Error("EVM account changed during root signing");
+  }
+}
+
+async function requestRootSignature(provider, messageBytes, address, allowSecondary = false) {
+  const signature = await provider.request({
+    method: "personal_sign",
+    params: [with0x(hexFromBytes(messageBytes)), address]
+  });
+  if (typeof signature !== "string" || !/^0x[0-9a-fA-F]{130}$/.test(signature)) {
+    throw new Error("EVM wallet personal_sign must return a 0x-prefixed hex signature of 65 bytes");
+  }
+  await assertRootAccount(provider, address, allowSecondary);
+  return bytesFromHex(signature);
+}
+
+/** Trusted wallet runtime only. The returned root signature confers spending authority. */
+export async function deriveMarooPrivacyMaterial({ provider, account } = {}) {
+  if (typeof provider?.request !== "function") throw new Error("EIP-1193 provider is required");
+  const [evmAddress] = await connectedAccounts(provider, account === undefined ? "eth_requestAccounts" : "eth_accounts");
+  if (account !== undefined && normalizeEvmAddress(account) !== evmAddress) {
+    throw new Error("Selected EVM account does not match the requested account");
+  }
+  const { address, pubKeyHex, message } = marooRootIdentity(evmAddress);
+  const signature = await requestRootSignature(provider, message, evmAddress);
+  return derivePrivacyMaterial({ address, pubKeyHex, signatureBase64: base64FromBytes(signature), shieldedPrefix: "clairs" });
+}
+
 export function createEip1193WalletAdapter({ provider, account } = {}) {
   if (!provider?.request) {
     throw new Error("EIP-1193 provider with request({ method, params }) is required");
   }
-  async function accounts() {
-    const resolved = account
-      ? [account]
-      : await provider.request({ method: "eth_requestAccounts", params: [] });
-    if (!Array.isArray(resolved) || !resolved[0]) {
-      throw new Error("EVM wallet returned no accounts");
-    }
-    return resolved.map(item => normalizeEvmAddress(item));
-  }
   return {
     async getAddress() {
-      return (await accounts())[0];
+      return account !== undefined ? normalizeEvmAddress(account) : (await connectedAccounts(provider, "eth_requestAccounts"))[0];
     },
     async getChainId() {
       return provider.request({ method: "eth_chainId", params: [] });
     },
     async signPrivacyRoot(messageBytes) {
+      const message = Uint8Array.from(messageBytes);
       const address = await this.getAddress();
-      const messageHex = with0x(hexFromBytes(messageBytes));
-      const signature = await provider.request({
-        method: "personal_sign",
-        params: [messageHex, address]
-      });
-      if (typeof signature !== "string" || !/^0x[0-9a-fA-F]+$/.test(signature)) {
-        throw new Error("EVM wallet personal_sign must return a 0x-prefixed hex signature");
-      }
-      return signature;
+      const isMaroo = equalBytes(message, marooRootIdentity(address).message);
+      const allowSecondary = account !== undefined && !isMaroo;
+      if (account !== undefined) await assertRootAccount(provider, address, allowSecondary);
+      const signature = await requestRootSignature(provider, message, address, allowSecondary);
+      const normalized = verifyEvmRootSignature(message, signature, address.slice(2));
+      return with0x(hexFromBytes(normalized));
     },
     async signTypedData(typedData) {
       const address = await this.getAddress();
@@ -1877,9 +1902,7 @@ export function createEvmContractAdapter({
     contractAddress: to,
     ...(resolvedAuthorizationProfile ? { authorizationProfile: resolvedAuthorizationProfile } : {}),
     ...(verifyPrivacyReceiptHook ? { verifyPrivacyReceipt: verifyPrivacyReceiptHook } : {}),
-    abi: resolvedDepositMode === evmDepositModePayableExactValue
-      ? evmPrivacyPrecompilePayableDepositAbi
-      : evmPrivacyPrecompileAbi,
+    abi: evmPrivacyPrecompileAbi,
     buildDepositTransaction(message, options = {}) {
       const data = encodeDeposit(message, { accountPrefix, chainId, ...options });
       const value = boundDepositTransactionValue(
@@ -2290,10 +2313,7 @@ export class ClairveilEvmClient {
       if (!String(expectedChainId ?? "").trim()) {
         throw new Error("expectedChainId is required for relay withdraw payload validation");
       }
-      const chainNowUnix = input.chainNowUnix
-        ?? input.chain_now_unix
-        ?? input.nowUnix
-        ?? input.now_unix;
+      const chainNowUnix = aliasedEvmTransferUnix(input, "chainNowUnix", "chain_now_unix", "chainNowUnix");
       validateRelayWithdrawPayload(input.payload, {
         chainNowUnix,
         expectedChainId,

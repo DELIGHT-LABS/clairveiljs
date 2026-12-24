@@ -11,8 +11,6 @@ export const conformanceFixtureRelativePath = "x/privacy/client/sdk/conformance/
 // The directory is versioned with ClairveilJS. The core contract itself is an
 // exact commit snapshot, not the unrelated immutable Clairveil v0.3.1 tag.
 export const clairveilConformanceBundleVersion = "v0.3.1";
-/** @deprecated Use clairveilConformanceBundleVersion for the SDK bundle identity. */
-export const supportedClairveilRelease = clairveilConformanceBundleVersion;
 export const supportedClairveilSourceKind = "commit_snapshot";
 export const supportedClairveilCommit = "0ff92839872de26b787a60d8e4d5822cc459855b";
 // Current protobuf bindings have a separate release identity. This does not
