@@ -178,6 +178,52 @@ test("a Maroo client cannot build a foreign signing request or reuse foreign wal
   assert.throws(() => browser.buildRootSigningMessage(foreign.address, foreign.pubKeyHex), /account prefix/);
 });
 
+test("Maroo rejects mixed wallet roots before deposit preparation or a scan without a note store", async () => {
+  const client = sdk.createClairveilClient(clientOptions);
+  const [a, b] = [first, second].map(vector => sdk.derivePrivacyMaterial({
+    address: vector.address,
+    pubKeyHex: personal(vector).pubKeyHex,
+    signatureBase64: bytes(personal(vector).signatureHex).toString("base64")
+  }));
+  client.buildDepositMessage = () => assert.fail("unexpected deposit with another wallet's root");
+  client.scanNotes = () => assert.fail("unexpected scan with another wallet's root");
+  await assert.rejects(client.prepareDeposit({
+    material: { ...a, rootSeed: b.rootSeed }, amount: "1uclair"
+  }), /Maroo.*rootSeed/);
+  await assert.rejects(client.scanWalletNotes({
+    material: { ...a, shieldedAddress: b.shieldedAddress }
+  }), /Maroo.*shielded address/);
+  await assert.rejects(client.prepareRelayWithdraw({
+    material: { ...a, rootSeed: b.rootSeed, rootSeedHex: b.rootSeedHex, shieldedAddress: b.shieldedAddress },
+    chainNowUnix: 100
+  }), /Maroo.*signature/);
+  await assert.rejects(client.scanWalletNotes({
+    material: { ...a, signatureBase64: b.signatureBase64 }
+  }), /signer does not match/);
+  await assert.rejects(client.scanWalletNotes({
+    material: { ...a, signatureBase64: undefined, shieldedAddress: b.shieldedAddress }
+  }), /Maroo.*shielded address/);
+});
+
+test("Maroo validates and snapshots the supplied root even when the signature was not retained", async () => {
+  const client = sdk.createClairveilClient(clientOptions);
+  const material = sdk.derivePrivacyMaterial(signedEvmIdentity("maroo"));
+  client.scanNotes = async ({ rootSeed }) => {
+    assert.ok(sdk.hexFromBytes(rootSeed) === material.rootSeedHex);
+    return { foundNotes: [] };
+  };
+  const raw = Buffer.from(material.signatureBase64, "base64");
+  raw[64] -= 27;
+  for (const signatureBase64 of [raw.toString("base64"), undefined]) {
+    const supplied = { ...material, signatureBase64, rootSeed: material.rootSeed.slice() };
+    const scan = client.scanWalletNotes({ material: supplied });
+    supplied.rootSeed.fill(0);
+    const { privacyAccount } = await scan;
+    assert.equal(privacyAccount.shielded_address, material.shieldedAddress);
+    assert.equal(privacyAccount.root_signature_hash, material.rootSignatureHash);
+  }
+});
+
 test("native Maroo clients check a wallet's chain before requesting any signature", async () => {
   const client = sdk.createClairveilClient(clientOptions);
   let prompts = 0;

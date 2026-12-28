@@ -19,7 +19,6 @@ import {
   defaultAccountPrefix,
   deriveDisclosureKeys,
   derivePrivacyMaterial,
-  deriveShieldedAddress,
   deriveSpendKeys,
   deriveViewKeys,
   FIELD_MODULUS,
@@ -1921,13 +1920,30 @@ async function resolveWalletMaterial(client, material, wallet) {
   // Supplied wallet material skips the adapter. Bind it to the same Maroo
   // signing context before using the root for a scan or a transaction.
   if (client.accountPrefix === "maroo" || /^maroo1/i.test(String(material.address).trim())) {
-    const { address, pubKeyHex, signingMessage } = material;
+    const { address, pubKeyHex, signingMessage, signatureBase64, rootSeed, shieldedAddress } = material;
     if (!address || !pubKeyHex) {
       throw new Error("Maroo wallet and note store operations require the address and 20-byte EVM account");
     }
-    if (buildRootSigningMessage(address, pubKeyHex, client) !== signingMessage) {
+    const { accountPrefix, shieldedPrefix } = client;
+    const signed = signatureBase64 === undefined ? undefined : derivePrivacyMaterial({
+      address, pubKeyHex, signatureBase64, accountPrefix, shieldedPrefix
+    });
+    if ((signed?.signingMessage ?? buildRootSigningMessage(address, pubKeyHex, client)) !== signingMessage) {
       throw new Error("Maroo privacy material does not match the wallet signing message");
     }
+    if (signed) {
+      if (signed.rootSeedHex !== hexFromBytes(rootSeed) || signed.shieldedAddress !== shieldedAddress) {
+        throw new Error("Maroo rootSeed and shielded address must match the wallet signature");
+      }
+      return signed;
+    }
+    // A cache may omit the signature. Use a private copy of the checked root
+    // so caller mutations cannot change it while a scan or transaction awaits.
+    const identity = createPrivacyIdentity({ rootSeed, shieldedPrefix });
+    if (identity.publicIdentity.shieldedAddress !== shieldedAddress) {
+      throw new Error("Maroo shielded address does not match rootSeed");
+    }
+    return { ...material, rootSeed: identity.rootSeed, disclosurePubKeyHex: identity.publicIdentity.disclosurePubKeyHex };
   }
   return material;
 }
@@ -2517,7 +2533,10 @@ async function markSigningReservationRejected(context, error) {
 function deriveDisclosureMaterial(client, signer) {
   const pubKeyHex = signer.pubKeyHex ?? signer.pub_key_hex;
   const skipSignerCheck = signer.skipSignerPubKeyCheck ?? signer.skip_signer_pubkey_check;
-  if (!skipSignerCheck) assertSignerPubKey(signer.address, pubKeyHex, client.bech32Prefix);
+  // Maroo carries the EVM account in pubKeyHex. derivePrivacyMaterial verifies its address and personal_sign signature.
+  if (client.accountPrefix !== "maroo" && !skipSignerCheck) {
+    assertSignerPubKey(signer.address, pubKeyHex, client.bech32Prefix);
+  }
   return derivePrivacyMaterial({
     address: signer.address,
     pubKeyHex,
@@ -3995,12 +4014,7 @@ export class ClairveilJS {
     const context = await resolvePreparationContext(this, { privacyIdentity, chainActor, material, wallet, scanOnly: true });
     if (noteStore && (context.bindMarooStore || walletScanOptions.after == null)) {
       const cached = await noteStore.load();
-      if (context.bindMarooStore) {
-        if (deriveShieldedAddress(context.identity.rootSeed, { shieldedPrefix: this.shieldedPrefix }) !== context.ownerId) {
-          throw new Error("Maroo note store requires the shielded address derived from this root");
-        }
-        assertMarooNoteStore(cached, context);
-      }
+      if (context.bindMarooStore) assertMarooNoteStore(cached, context);
       if (walletScanOptions.after == null && cached.scanCursor?.source === "privacy_scan") {
         const next = nextPrivacyScanOptions(cached.scanCursor, walletScanOptions);
         walletScanOptions.after = next.after;
