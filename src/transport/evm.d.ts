@@ -549,8 +549,15 @@ export function verifyEvmPrivacyReceipt(input: {
   contractAddress?: string;
 }): Readonly<EvmPrivacyReceiptVerification>;
 export function createEip1193WalletAdapter(input?: { provider: Eip1193Provider; account?: string }): Eip1193WalletAdapter;
-/** Maroo personal-sign-v1. Keep the signature, seed and derived private keys in the trusted wallet runtime. */
-export function deriveMarooPrivacyMaterial(input: { provider: Eip1193Provider; account?: string }): Promise<PrivacyMaterial & {
+/** EVM personal-sign-v1. Keep the signature, seed and derived private keys in the trusted wallet runtime. */
+export function deriveEvmPrivacyMaterial(input: {
+  provider: Eip1193Provider;
+  account?: string;
+  /** Bech32 account prefix. Defaults to clair. */
+  accountPrefix?: string;
+  /** Defaults to the account prefix followed by s. */
+  shieldedPrefix?: string;
+}): Promise<PrivacyMaterial & {
   address: ClairAddress;
   pubKeyHex: Hex;
   signatureBase64: string;

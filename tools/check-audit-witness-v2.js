@@ -50,7 +50,7 @@ try {
     return {commitment:leaves[i].toString(16).padStart(64,"0"),root:canonicalFieldBytes(root),path:path.map(v=>v.toString(16).padStart(64,"0")),helper};
   });
   const results=[];let checkpoints=0;
-  for (const accountPrefix of ["clair","maroo"]) {
+  for (const accountPrefix of ["clair","testevm"]) {
     const current=await snapshot(accountPrefix),creator=toBech32(accountPrefix,new Uint8Array(20).fill(1)),transparent=toBech32(accountPrefix,new Uint8Array(20).fill(2));
     for (const kind of ["deposit","transfer","withdraw"]) {
       process.stdout.write(`Preparing and proving ${accountPrefix} ${kind}.\n`);

@@ -2,7 +2,7 @@
 
 ClairveilJS is a JavaScript SDK for using Clairveil privacy features in browser and Node.js environments.
 
-The `v0.6.1` Git source tag supports Core v0.6.1 and includes uint128/fixed-v2 preparation, native witnesses for deposit/transfer/withdraw, V2 HTTP proving and pinned local verification, direct Maroo V2 ABI encoding, reserve accounting and V2 scan/cache APIs. See [V2 proving and local verification](./docs/api-mapping.md#v2-proving-and-local-verification) for the host-owned browser/native installation and ordinary-wallet handoff contracts. Native witness/proof tests do not imply live chain submission.
+The `v0.6.1` Git source tag supports Core v0.6.1 and includes uint128/fixed-v2 preparation, native witnesses for deposit/transfer/withdraw, V2 HTTP proving and pinned local verification, direct EVM V2 ABI encoding, reserve accounting and V2 scan/cache APIs. See [V2 proving and local verification](./docs/api-mapping.md#v2-proving-and-local-verification) for the host-owned browser/native installation and ordinary-wallet handoff contracts. Native witness/proof tests do not imply live chain submission.
 
 For the v0.6.1 candidate, DApps use `clairveiljs/dapp` with explicit `protocol: "audit-field-v2"`; see `examples/custody-v2-flow.js`. Trusted wallets use `clairveiljs/wallet-kernel-v2` (`prepareAuditTransactionV2`), the V2 transaction builders, and `clairveiljs/disclosure-v2` for user/self-view typed disclosure. Existing root/Cosmos/browser-wallet preparation APIs remain V1 compatibility surfaces, not automatic V2 selectors. The candidate is consumed by its exact source/package integrity; registry `0.3.1` does not contain these unreleased additions.
 
@@ -139,19 +139,25 @@ Public consumers should import through the package export map (`clairveiljs`, `c
 
 Minimal SDK usage examples live in [`examples/`](https://github.com/DELIGHT-LABS/clairveiljs/tree/main/examples). Start with [`examples/minimal-keplr-flow.js`](https://github.com/DELIGHT-LABS/clairveiljs/blob/main/examples/minimal-keplr-flow.js) for Keplr/Cosmos and [`examples/minimal-metamask-flow.js`](https://github.com/DELIGHT-LABS/clairveiljs/blob/main/examples/minimal-metamask-flow.js) for MetaMask/EVM. Both examples derive wallet privacy material, prepare a deposit, scan notes, prepare a transfer, and broadcast through the SDK surface. Keplr/Cosmos uses the canonical deposit route on `proverUrl` by default; `depositProofProvider` is an optional local/WASM override.
 
-### Maroo shielded addresses
+### Derive a shielded address with an EVM wallet
 
-In a trusted wallet runtime, pass the EIP-1193 provider selected by the user. Use the MetaMask provider selected via EIP-6963 or `window.keplr.ethereum`. Keep the root signature and private material inside the wallet. A custody DApp requests the public address from custody.
+Inside a trusted wallet, pass the user's selected EIP-1193 provider, such as a MetaMask provider discovered via EIP-6963 or `window.keplr.ethereum`. Keep the root signature, seed and private keys inside the wallet. A custody DApp requests the public address from custody.
 
 ```js
-import { deriveMarooPrivacyMaterial } from "clairveiljs/evm";
+import { deriveEvmPrivacyMaterial } from "clairveiljs/evm";
 
-const { shieldedAddress } = await deriveMarooPrivacyMaterial({ provider });
+const { shieldedAddress } = await deriveEvmPrivacyMaterial({
+  provider,
+  accountPrefix: "clair",
+  shieldedPrefix: "clairs"
+});
 ```
 
-Pass `account` to pin an already connected EOA. The helper checks the selected account before and after approval. It signs the UTF-8 text `clairveil-root-v1\naddress:<address>\npubkey:<pubKeyHex>` with LF separators and no trailing newline. Both fields encode the same 20 bytes, as `maroo` Bech32 and lowercase hex without `0x`. It verifies the signer and uses the 65-byte `r || s || v` signature with `v = 27/28` for the root seed. The EVM examples `runMinimalMetaMaskFlow` and `runMinimalKeplrEvmFlow` default to `maroo` / `clairs`.
+Use your chain's Bech32 prefixes. The helper defaults to `clair` for `accountPrefix` and appends `s` to that prefix for `shieldedPrefix`. Set both explicitly if your chain uses a different convention. The MetaMask and Keplr EVM examples use `clair` and `clairs` by default. Pass `account` to pin an already connected EOA. The helper checks the selected account before and after approval.
 
-Maroo EVM uses `personal-sign-v1`. A wallet may return `v = 0/1` or `27/28`. Both inputs yield the same normalized signature. Compare the result with `marood tx privacy show-address --privacy-derivation personal-sign-v1` using the same EOA and deterministic signature. The [shared vectors](./fixtures/maroo-derivation-v1.json) cover both recovery bits. Use a separate note store per shielded address. For both wallets, pass the result of `await client.signEvmPrivacyRoot({ provider, account })` directly to `client.derivePrivacyAccount(signed)`. It includes `walletType: "evm"` even without a profile. On every EVM chain, direct derivation checks the 20-byte account against the Bech32 address and verifies and normalizes the signature. Maroo rejects Cosmos public keys and requires `personal_sign`. Keplr uses `signArbitrary` on other Cosmos chains.
+Both EVM wallets use `personal_sign` on the UTF-8 message `clairveil-root-v1\naddress:<address>\npubkey:<pubKeyHex>` with LF separators and no trailing newline. Both fields encode the same 20-byte EVM account. `address` uses Bech32 with `accountPrefix`, and `pubKeyHex` uses 40 lowercase hex digits without `0x`. The SDK verifies the signer and normalizes `v` from `0/1` or `27/28` to `27/28` before deriving the root seed from the 65-byte `r || s || v` signature. The [shared derivation vectors](./test/fixtures/evm-derivation-v1.json) cover both recovery bits.
+
+For the browser client, pass the result of `await client.signEvmPrivacyRoot({ provider, account })` to `client.derivePrivacyAccount(signed)`. The result includes `walletType: "evm"` even without a profile. Use a separate note store per shielded address. Keplr uses `signArbitrary` for Cosmos profiles.
 
 ## Experimental One-Proof BatchTransfer V1
 

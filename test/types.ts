@@ -327,7 +327,7 @@ import {
   createClairveilEvmClient,
   createEvmContractAdapter,
   createEip1193WalletAdapter,
-  deriveMarooPrivacyMaterial,
+  deriveEvmPrivacyMaterial,
   evmAddressToBech32,
   evmPrivacyPrecompileAbi,
   type Eip1193WalletAdapter,
@@ -834,15 +834,15 @@ const eip1193Wallet = createEip1193WalletAdapter({
   }
 });
 const eip1193WalletAdapterLike: WalletAdapterLike = eip1193Wallet;
-async function deriveMarooAccount(keplr: import("@keplr-wallet/types").Keplr) {
-  const { address, signatureBase64, pubKeyHex } = await deriveMarooPrivacyMaterial({ provider: keplr.ethereum });
+async function deriveEvmAccount(keplr: import("@keplr-wallet/types").Keplr) {
+  const { address, signatureBase64, pubKeyHex } = await deriveEvmPrivacyMaterial({ provider: keplr.ethereum, accountPrefix: keplrEvmProfile.accountPrefix, shieldedPrefix: keplrEvmProfile.shieldedPrefix });
   const client = createClairveilBrowserDappClient({ profile: keplrEvmProfile });
   const signed = await client.signEvmPrivacyRoot({ provider: keplr.ethereum, account: "0x" + pubKeyHex });
   signed.walletType satisfies "evm";
   client.derivePrivacyAccount(signed);
   return { address, signatureBase64, pubKeyHex } satisfies Record<string, string>;
 }
-void deriveMarooAccount;
+void deriveEvmAccount;
 const eip1193TypedWallet: Eip1193WalletAdapter = eip1193Wallet;
 const evmPreparationWallet: Pick<Eip1193WalletAdapter, "getChainId"> = eip1193Wallet;
 const cosmos = createClairveilClient({
@@ -914,7 +914,7 @@ const adapterOnlyBrowserClient = new ClairveilBrowserDappClient({
   profile: adapterOnlyEvmProfile,
   privacyStateAdapter
 });
-const keplrEvmProfile: BrowserEvmPrivacyStateAdapterProfile = { ...adapterOnlyEvmProfile, wallet: "keplr", accountPrefix: "maroo" };
+const keplrEvmProfile: BrowserEvmPrivacyStateAdapterProfile = { ...adapterOnlyEvmProfile, wallet: "keplr", accountPrefix: "testevm" };
 void keplrEvmProfile;
 const adapterOnlyBrowserStateAdapter: Readonly<PrivacyStateAdapter> | null = adapterOnlyBrowserClient.privacyStateAdapter;
 const adapterOnlyClient = createClairveilClient({

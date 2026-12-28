@@ -1087,7 +1087,7 @@ test("wallet adapter rejects untyped signatures before deriving keys", async () 
 });
 
 test("EIP-1193 wallet adapter verifies, normalizes and returns 0x-prefixed privacy root signatures", async () => {
-  const { vectors: [account] } = JSON.parse(readFileSync(new URL("../fixtures/maroo-derivation-v1.json", import.meta.url)));
+  const { vectors: [account] } = JSON.parse(readFileSync(new URL("./fixtures/evm-derivation-v1.json", import.meta.url)));
   const expected = account.modes.find(mode => mode.derivation === "personal-sign-v1");
   const message = new TextEncoder().encode(expected.message);
   const raw = Buffer.from(expected.signatureHex, "hex");

@@ -17,7 +17,7 @@ import {
 } from "../privacy/payload.js";
 import {
   buildRootSigningMessage,
-  defaultShieldedPrefix,
+  defaultAccountPrefix,
   derivePrivacyMaterial,
   bytesFromHex,
   hexFromBytes,
@@ -25,8 +25,7 @@ import {
   normalizeHex
 } from "../core/crypto.js";
 import { base64FromBytes, sha256Hex, utf8Bytes } from "../core/browser-crypto.js";
-import { verifyEvmRootSignature } from "../core/evm-root.js";
-import { equalBytes } from "../core/encoding.js";
+import { isEvmRootKey, verifyEvmRootSignature } from "../core/evm-root.js";
 import {
   getBroadcastReservationRecords,
   recheckReservedInputNullifiers
@@ -696,7 +695,7 @@ export function normalizeEvmAddress(value, label = "EVM address") {
 }
 
 export function isEvmAddress(value) {
-  return typeof value === "string" && /^[0-9a-f]{40}$/i.test(strip0x(value));
+  return isEvmRootKey(value);
 }
 
 export function evmAddressToBech32(address, prefix) {
@@ -1765,23 +1764,13 @@ export function verifyEvmPrivacyReceipt({ transaction, receipt, sender, contract
   return Object.freeze({ verified: true, event: expectation.event, operation: evmTransactionMetadata(transaction).operation });
 }
 
-function marooRootIdentity(evmAddress) {
-  const address = evmAddressToBech32(evmAddress, "maroo");
-  const pubKeyHex = evmAddress.slice(2);
-  return { address, pubKeyHex, message: utf8Bytes(buildRootSigningMessage(address, pubKeyHex)) };
-}
-
 async function connectedAccounts(provider, method = "eth_accounts") {
   const accounts = await provider.request({ method, params: [] });
   if (!Array.isArray(accounts) || typeof accounts[0] !== "string") throw new Error("EVM wallet returned no accounts");
   return accounts.map(account => normalizeEvmAddress(account));
 }
 
-function matchesRootAccount(accounts, address, allowSecondary) {
-  return allowSecondary ? accounts.includes(address) : accounts[0] === address;
-}
-
-async function requestRootSignature(provider, messageBytes, address, allowSecondary = false) {
+async function requestRootSignature(provider, messageBytes, address) {
   const signature = await provider.request({
     method: "personal_sign",
     params: [with0x(hexFromBytes(messageBytes)), address]
@@ -1789,14 +1778,14 @@ async function requestRootSignature(provider, messageBytes, address, allowSecond
   if (typeof signature !== "string" || !/^0x[0-9a-fA-F]{130}$/.test(signature)) {
     throw new Error("EVM wallet personal_sign must return a 0x-prefixed hex signature of 65 bytes");
   }
-  if (!matchesRootAccount(await connectedAccounts(provider), address, allowSecondary)) {
+  if ((await connectedAccounts(provider))[0] !== address) {
     throw new Error("EVM account changed during root signing");
   }
   return bytesFromHex(signature);
 }
 
 // A provider may return an old account or chain snapshot after emitting a change.
-async function signProviderRoot({ provider, account, message, wallet, chainId }) {
+async function signProviderRoot({ provider, account, message, wallet, chainId, accountPrefix }) {
   let authorizing = account === undefined;
   let grantedAccount;
   let changed = false;
@@ -1812,32 +1801,38 @@ async function signProviderRoot({ provider, account, message, wallet, chainId })
     ? [["accountsChanged", accountsChanged], ["chainChanged", invalidate], ["disconnect", invalidate]] : [];
   try {
     for (const [event, listener] of listeners) provider.on(event, listener);
-    const accounts = await connectedAccounts(provider, authorizing ? "eth_requestAccounts" : "eth_accounts");
+    const [address] = await connectedAccounts(provider, authorizing ? "eth_requestAccounts" : "eth_accounts");
     authorizing = false;
-    const address = account === undefined ? accounts[0] : normalizeEvmAddress(account);
-    const identity = marooRootIdentity(address);
-    const allowSecondary = account !== undefined && message !== undefined && !equalBytes(message, identity.message);
-    if (!matchesRootAccount(accounts, address, allowSecondary)) {
+    if (account !== undefined && normalizeEvmAddress(account) !== address) {
       throw new Error("Selected EVM account does not match the requested account");
     }
     if (chainId) await assertWalletEvmChainId(wallet, chainId);
     if (changed || (grantedAccount !== undefined && grantedAccount !== address)) {
       throw new Error("EVM wallet changed before root signing");
     }
-    const signature = await requestRootSignature(provider, message ?? identity.message, address, allowSecondary);
+    const pubKeyHex = address.slice(2);
+    const rootMessage = message ?? utf8Bytes(buildRootSigningMessage(evmAddressToBech32(address, accountPrefix), pubKeyHex));
+    const signature = await requestRootSignature(provider, rootMessage, address);
     if (chainId) await assertWalletEvmChainId(wallet, chainId);
     if (changed) throw new Error("EVM wallet changed during root signing");
-    return { identity, signature };
+    return { pubKeyHex, signature };
   } finally {
     for (const [event, listener] of listeners) provider.removeListener(event, listener);
   }
 }
 
 /** Trusted wallet runtime only. The returned root signature confers spending authority. */
-export async function deriveMarooPrivacyMaterial({ provider, account } = {}) {
+export async function deriveEvmPrivacyMaterial({ provider, account, accountPrefix = defaultAccountPrefix, shieldedPrefix } = {}) {
   if (typeof provider?.request !== "function") throw new Error("EIP-1193 provider is required");
-  const { identity: { address, pubKeyHex }, signature } = await signProviderRoot({ provider, account });
-  return derivePrivacyMaterial({ address, pubKeyHex, signatureBase64: base64FromBytes(signature), shieldedPrefix: "clairs" });
+  const prefix = normalizeBech32Prefix(accountPrefix, "accountPrefix");
+  const shielded = normalizeBech32Prefix(shieldedPrefix ?? `${prefix}s`, "shieldedPrefix");
+  const { pubKeyHex, signature } = await signProviderRoot({ provider, account, accountPrefix: prefix });
+  return derivePrivacyMaterial({
+    address: evmAddressToBech32(pubKeyHex, prefix),
+    pubKeyHex,
+    signatureBase64: base64FromBytes(signature),
+    shieldedPrefix: shielded
+  });
 }
 
 export function createEip1193WalletAdapter({ provider, account } = {}) {
@@ -1854,8 +1849,8 @@ export function createEip1193WalletAdapter({ provider, account } = {}) {
     async signPrivacyRoot(messageBytes, { expectedChainId } = {}) {
       const message = Uint8Array.from(messageBytes);
       const chainId = normalizedEvmQuantity(expectedChainId, "expectedChainId");
-      const { identity, signature } = await signProviderRoot({ provider, account, message, wallet: this, chainId });
-      return with0x(hexFromBytes(verifyEvmRootSignature(message, signature, identity.pubKeyHex)));
+      const { pubKeyHex, signature } = await signProviderRoot({ provider, account, message, wallet: this, chainId });
+      return with0x(hexFromBytes(verifyEvmRootSignature(message, signature, pubKeyHex)));
     },
     async signTypedData(typedData) {
       const address = await this.getAddress();
@@ -2082,7 +2077,7 @@ export class ClairveilEvmClient {
     evmChainId,
     accountPrefix,
     bech32Prefix,
-    shieldedPrefix = defaultShieldedPrefix,
+    shieldedPrefix,
     defaultDenom = "uclair",
     depositMode = defaultEvmDepositMode,
     nativeDenom = defaultDenom,
@@ -2094,9 +2089,9 @@ export class ClairveilEvmClient {
     this.evmChainId = evmChainId == null || String(evmChainId).trim() === ""
       ? ""
       : normalizedEvmQuantity(evmChainId, "evmChainId");
-    this.accountPrefix = normalizeBech32Prefix(accountPrefix ?? bech32Prefix ?? "clair", "accountPrefix");
+    this.accountPrefix = normalizeBech32Prefix(accountPrefix ?? bech32Prefix ?? defaultAccountPrefix, "accountPrefix");
     this.bech32Prefix = this.accountPrefix;
-    this.shieldedPrefix = normalizeBech32Prefix(shieldedPrefix, "shieldedPrefix");
+    this.shieldedPrefix = normalizeBech32Prefix(shieldedPrefix ?? `${this.accountPrefix}s`, "shieldedPrefix");
     this.defaultDenom = String(defaultDenom || "uclair");
     this.depositMode = normalizeEvmDepositMode(depositMode);
     this.nativeDenom = normalizeEvmNativeDenom(nativeDenom, this.defaultDenom);

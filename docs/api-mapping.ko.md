@@ -103,7 +103,7 @@ Node 전용 `clairveiljs/audit-verifier-node`는 `createAuditNativeVerifierV2({e
 
 Browser용 transport와 타입은 V1 실행 모듈 및 Node 전용 binary와 독립적으로 bundle된다. Browser host는 검증된 로컬 verifier bridge를 제공해야 하며 이 변경은 extension native-host transport를 설치하지 않는다. 준비 객체·plaintext·full witness를 DApp provider 경계에 전달하거나 저장·기록하면 안 된다. JavaScript string·호출자 복사본·GC 때문에 완전한 비밀 소거는 보장할 수 없다. Native 설치·origin 접수·일반 지갑 UI·제출 연동은 host 책임이며 이 SDK가 확장이나 native host를 설치하지 않는다.
 
-`preparation-v2`는 fixed-v2 입금 자료를 만들고 선택된 uint128 지출 입력의 소유자·자산·nullifier·합계 금액과 출금 금액의 정확한 일치를 검증한다. `audit-witness-v2`의 `prepareAuditWitnessV2`는 승인된 의도와 예약을 checkpoint에 기록하고 snapshot을 갱신한 뒤 신뢰된 native backend를 호출한다. 반환된 입금·출금·전송의 전체 witness는 승인된 입력과 감사 메시지에 결합된다. `audit-witness-node`는 고정된 Core 내부에서 빌드한 `tools/audit-witness-bridge.go`의 해시 고정 실행 파일을 사용한다. 출력 복구 데이터·공개 데이터·최종 소유자 서명·witness 구성은 Core가 담당한다. Snapshot은 호스트 계정 접두사도 고정한다. 기본값은 `clair`이며 Maroo는 명시적으로 `maroo`를 지정한다. 이전 codec이나 기존 이벤트 경로로 자동 전환하지 않는다.
+`preparation-v2`는 fixed-v2 입금 자료를 만들고 선택된 uint128 지출 입력의 소유자·자산·nullifier·합계 금액과 출금 금액의 정확한 일치를 검증한다. `audit-witness-v2`의 `prepareAuditWitnessV2`는 승인된 의도와 예약을 checkpoint에 기록하고 snapshot을 갱신한 뒤 신뢰된 native backend를 호출한다. 반환된 입금·출금·전송의 전체 witness는 승인된 입력과 감사 메시지에 결합된다. `audit-witness-node`는 고정된 Core 내부에서 빌드한 `tools/audit-witness-bridge.go`의 해시 고정 실행 파일을 사용한다. 출력 복구 데이터·공개 데이터·최종 소유자 서명·witness 구성은 Core가 담당한다. Snapshot은 호스트 계정 접두사도 고정한다. 호스트 체인의 접두사가 기본값 `clair`와 다르면 `accountPrefix`를 명시한다. 이전 codec이나 기존 이벤트 경로로 자동 전환하지 않는다.
 
 지갑은 `clairveiljs/audit-witness-v2`를 가져와 V2 protobuf 코덱으로 witness를 준비할 수 있다. Cosmos 거래 레지스트리는 `clairveiljs/cosmos-v2`에서 별도로 가져온다.
 
@@ -113,7 +113,7 @@ Browser용 transport와 타입은 V1 실행 모듈 및 Node 전용 binary와 독
 
 공개 wallet API schema는 개별 노트·작업·공개 결과 금액에 canonical uint128을 허용하며 digest는 `33be71b39bfe6a974a8ce1154e5fcf28b25a898deb72eb26a10214587d65313b`다. 높이·epoch·만료·revision은 uint64를 유지한다. Legacy 실행 profile의 금액도 uint64로 제한한다. Host는 지원하는 메서드만 광고하며 V2 거래 감사 데이터 지원이 선택적 페이지 disclosure 조회 지원을 의미하지는 않는다.
 
-`evm-v2`는 Maroo `823f6752e89a8d7157bd90973e7b1f9093e0ec10`(Core v0.6.1)의 `IPrivacy.json`에 맞춰 세 직접 거래 요청을 인코딩한다. 독립 go-ethereum 벡터로 ABI를 검증하며 인코딩 자체가 proof·체인 계정·계약 주소·정확한 입금 value를 검증하지는 않는다. `reserve-v2`는 Core의 부채·담보 산술을 따르며 초과 담보를 허용하고 부족을 별도로 반환한다. `scan-v2`는 공통 페이지 검증 엔진으로 감사 식별자와 fixed-v2 출력 형식을 검증한다. `note-store-v2`는 호스트가 암호화해서 저장해야 하는 비공개 표현이다. nullifier 재조회가 실패하거나 누락되면 저장된 지출 가능 상태를 유지하지 않는다. V2 페이지 연속성·캐시 식별자는 이전 데이터를 거부하며, 알려진 미결 거래의 예약을 버리지 않고 재스캔해야 한다.
+`evm-v2`는 커밋 `823f6752e89a8d7157bd90973e7b1f9093e0ec10`(Core v0.6.1)의 `IPrivacy.json`에 맞춰 세 가지 EVM 직접 거래 요청을 인코딩한다. 독립 [go-ethereum 벡터](../test/fixtures/evm-v061-vectors.json)로 ABI를 검증하며 인코딩 자체가 proof·체인 계정·계약 주소·정확한 입금 value를 검증하지는 않는다. `reserve-v2`는 Core의 부채·담보 산술을 따르며 초과 담보를 허용하고 부족을 별도로 반환한다. `scan-v2`는 공통 페이지 검증 엔진으로 감사 식별자와 fixed-v2 출력 형식을 검증한다. `note-store-v2`는 호스트가 암호화해서 저장해야 하는 비공개 표현이다. nullifier 재조회가 실패하거나 누락되면 저장된 지출 가능 상태를 유지하지 않는다. V2 페이지 연속성·캐시 식별자는 이전 데이터를 거부하며, 알려진 미결 거래의 예약을 버리지 않고 재스캔해야 한다.
 
 ## 신뢰된 V2 workflow와 disclosure
 

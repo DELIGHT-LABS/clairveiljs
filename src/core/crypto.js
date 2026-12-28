@@ -1,6 +1,6 @@
 import { fromBech32, toBech32 } from "@cosmjs/encoding";
 import sha3 from "js-sha3";
-import { verifyEvmRootSignature } from "./evm-root.js";
+import { isEvmRootKey, matchesEvmPublicKey, verifyEvmRootSignature } from "./evm-root.js";
 import {
   aesGcmDecrypt,
   base64FromBytes,
@@ -359,13 +359,7 @@ export function derivePubKeyFromScalar(scalar) {
   return scalarMultiply(CURVE_BASE, scalar);
 }
 
-// EVM root messages put the 20-byte account in the public key field.
-// Cosmos signArbitrary messages carry the actual wallet public key.
-function isEvmRootKey(pubKeyHex) {
-  return pubKeyHex.length === 40;
-}
-
-export function buildRootSigningMessage(address, pubKeyHex, { accountPrefix, shieldedPrefix } = {}) {
+export function buildRootSigningMessage(address, pubKeyHex, { accountPrefix } = {}) {
   const key = normalizeHex(pubKeyHex, "pubKeyHex");
   if (accountPrefix != null) {
     const expected = normalizeBech32Prefix(accountPrefix, "account prefix");
@@ -373,18 +367,20 @@ export function buildRootSigningMessage(address, pubKeyHex, { accountPrefix, shi
       throw new Error(`Privacy root account prefix mismatch: expected ${expected}`);
     }
   }
-  if (/^maroo1/i.test(String(address).trim())) {
-    if (!isEvmRootKey(key)) {
-      throw new Error("Maroo personal_sign requires the matching 20-byte EVM account");
-    }
-    if (shieldedPrefixFromOptions({ shieldedPrefix }) !== "clairs") {
-      throw new Error("Maroo privacy requires the clairs shielded prefix");
-    }
-  }
   if (isEvmRootKey(key)) {
     const prefix = normalizeBech32Prefix(String(address).split("1", 1)[0], "account prefix");
     if (address !== toBech32(prefix, bytesFromHex(key))) {
       throw new Error("personal_sign requires the matching Bech32 address and 20-byte EVM account");
+    }
+  } else if (key.length === 66 || key.length === 130) {
+    let account;
+    try {
+      account = fromBech32(address).data;
+    } catch {
+      // Generic wallet adapters may also sign for non-Bech32 identifiers.
+    }
+    if (account && matchesEvmPublicKey(key, account)) {
+      throw new Error("EVM personal_sign requires the 20-byte account in the pubkey field");
     }
   }
   return [
@@ -534,7 +530,7 @@ export function derivePrivacyMaterial({ address, pubKeyHex, signatureBase64, acc
     throw new Error("signatureBase64 must decode to bytes");
   }
   const { rootSeed, pubKeyHex: normalizedPubKeyHex, signingMessage, signature } =
-    deriveSignedRoot(address, pubKeyBytes, signatureBytes, { accountPrefix, shieldedPrefix });
+    deriveSignedRoot(address, pubKeyBytes, signatureBytes, { accountPrefix });
   const disclosure = deriveDisclosureKeys(rootSeed);
   return {
     address,
@@ -544,7 +540,9 @@ export function derivePrivacyMaterial({ address, pubKeyHex, signatureBase64, acc
     rootSeed,
     rootSeedHex: hexFromBytes(rootSeed),
     rootSignatureHash: sha256Hex(signature),
-    shieldedAddress: deriveShieldedAddress(rootSeed, { shieldedPrefix }),
+    shieldedAddress: deriveShieldedAddress(rootSeed, {
+      shieldedPrefix: shieldedPrefix ?? (accountPrefix == null ? defaultShieldedPrefix : `${normalizeBech32Prefix(accountPrefix)}s`)
+    }),
     disclosureScalar: disclosure.scalar,
     disclosureScalarHex: disclosure.scalarHex,
     disclosurePubKey: disclosure.pubKey,

@@ -2,7 +2,7 @@
 
 ClairveilJS는 Clairveil privacy 기능을 브라우저와 Node.js 환경에서 사용할 수 있게 해주는 JavaScript SDK입니다.
 
-`v0.6.1` Git 소스 태그는 Core v0.6.1을 지원하며 uint128/fixed-v2 준비, 입금·전송·출금의 native witness, V2 HTTP prover와 고정된 로컬 검증기, Maroo V2 직접 거래 ABI 인코딩, Reserve 검증, V2 스캔·캐시 API를 포함합니다. 계약과 host가 소유하는 browser/native 설치·일반 지갑 handoff 범위는 [V2 증명 생성과 로컬 검증](./docs/api-mapping.ko.md#v2-증명-생성과-로컬-검증)을 참고하세요. Native witness·proof 테스트 통과가 실제 체인 제출을 의미하지는 않습니다.
+`v0.6.1` Git 소스 태그는 Core v0.6.1을 지원하며 uint128/fixed-v2 준비, 입금·전송·출금의 native witness, V2 HTTP prover와 고정된 로컬 검증기, EVM V2 직접 거래 ABI 인코딩, Reserve 검증, V2 스캔·캐시 API를 포함합니다. 계약과 host가 소유하는 browser/native 설치·일반 지갑 handoff 범위는 [V2 증명 생성과 로컬 검증](./docs/api-mapping.ko.md#v2-증명-생성과-로컬-검증)을 참고하세요. Native witness·proof 테스트 통과가 실제 체인 제출을 의미하지는 않습니다.
 
 v0.6.1 후보를 사용하는 DApp은 `clairveiljs/dapp`과 명시적인 `protocol: "audit-field-v2"`를 사용합니다. 예제는 `examples/custody-v2-flow.js`입니다. 신뢰하는 지갑 런타임은 `clairveiljs/wallet-kernel-v2`의 `prepareAuditTransactionV2`, V2 거래 builder, 사용자·self-view typed disclosure용 `clairveiljs/disclosure-v2`를 사용합니다. 기존 root·Cosmos·browser-wallet 준비 API는 V1 호환 경로로 유지되며 자동으로 V2를 선택하지 않습니다. 후보는 정확한 소스·패키지 무결성으로 소비하고 registry의 `0.3.1`에는 미출시 추가 기능이 없습니다.
 
@@ -141,19 +141,25 @@ downstream chain은 동등한 effect와 receipt 검증을 제공하는 custom ad
 
 두 예제는 wallet privacy material derivation, deposit 준비, note scan, transfer 준비, broadcast 흐름을 SDK surface로 수행합니다. Keplr/Cosmos는 기본적으로 `proverUrl`의 canonical deposit route를 사용하며 `depositProofProvider`는 선택적 local/WASM override입니다.
 
-### 마루 shielded address 파생
+### EVM 지갑으로 차폐 주소 파생하기
 
-신뢰할 수 있는 지갑 내부에서 EIP-6963으로 선택한 MetaMask EIP-1193 provider 또는 `window.keplr.ethereum`을 전달합니다. 루트 서명과 개인 키는 지갑 내부에만 보관합니다. 커스터디 DApp은 커스터디에 공개 주소를 요청합니다.
+신뢰할 수 있는 지갑 내부에서 사용자가 선택한 EIP-1193 provider를 전달합니다. MetaMask는 EIP-6963으로 찾은 provider를, Keplr는 `window.keplr.ethereum`을 사용합니다. 루트 서명과 시드, 개인 키는 지갑 내부에만 보관합니다. 커스터디 DApp은 커스터디에 공개 주소를 요청합니다.
 
 ```js
-import { deriveMarooPrivacyMaterial } from "clairveiljs/evm";
+import { deriveEvmPrivacyMaterial } from "clairveiljs/evm";
 
-const { shieldedAddress } = await deriveMarooPrivacyMaterial({ provider });
+const { shieldedAddress } = await deriveEvmPrivacyMaterial({
+  provider,
+  accountPrefix: "clair",
+  shieldedPrefix: "clairs"
+});
 ```
 
-이미 연결한 EOA는 `account`로 지정합니다. SDK는 서명 승인 전후에 선택 계정을 확인합니다. 서명 원문은 `clairveil-root-v1\naddress:<address>\npubkey:<pubKeyHex>`이며 UTF-8, LF 줄바꿈, 마지막 개행 없음으로 고정합니다. 두 필드는 같은 EVM 주소 20바이트를 각각 `maroo` Bech32와 `0x`를 뺀 소문자 hex 40자리로 표현합니다. SDK는 서명자를 검증하고 `v = 27/28`로 정규화한 65바이트 `r || s || v`를 루트 시드에 사용합니다. EVM 예제 `runMinimalMetaMaskFlow`와 `runMinimalKeplrEvmFlow`의 기본 prefix는 `maroo`와 `clairs`입니다.
+체인에 맞는 Bech32 접두사를 지정합니다. 함수는 기본적으로 `accountPrefix`에 `clair`를 사용하고, 여기에 `s`를 붙여 `shieldedPrefix`의 기본값을 정합니다. 접두사 규칙이 다른 체인에서는 두 값을 모두 명시하세요. MetaMask와 Keplr EVM 예제의 기본값은 `clair`와 `clairs`입니다. 이미 연결한 EOA는 `account`로 지정할 수 있습니다. SDK는 서명 승인 전후에 선택 계정을 확인합니다.
 
-마루 EVM은 `personal-sign-v1`만 사용합니다. 지갑이 `v = 0/1` 또는 `27/28` 중 어느 형식으로 반환해도 동일한 서명으로 정규화합니다. 같은 EOA와 결정적 서명을 사용해 `marood tx privacy show-address --privacy-derivation personal-sign-v1` 결과와 비교할 수 있습니다. [공통 벡터](./fixtures/maroo-derivation-v1.json)는 두 복구 비트를 모두 검증합니다. 차폐 주소별로 노트 저장소를 분리하세요. 두 지갑 모두 `await client.signEvmPrivacyRoot({ provider, account })`의 결과를 `client.derivePrivacyAccount(signed)`에 그대로 전달할 수 있습니다. 프로필이 없어도 결과에 `walletType: "evm"`이 포함됩니다. 모든 EVM 체인에서 직접 파생할 때도 20바이트 계정과 Bech32 주소가 일치하는지 확인하고 서명을 검증·정규화합니다. 마루는 Cosmos 공개키를 거부하고 `personal_sign`만 허용합니다. 다른 Cosmos 체인에서는 Keplr의 `signArbitrary`를 사용합니다.
+두 EVM 지갑 모두 `personal_sign`으로 `clairveil-root-v1\naddress:<address>\npubkey:<pubKeyHex>`에 서명합니다. 서명 원문은 UTF-8로 인코딩하고 줄 사이는 LF로 구분하며 마지막에 개행을 붙이지 않습니다. 두 필드는 같은 20바이트 EVM 계정을 표현합니다. `address`는 `accountPrefix`를 적용한 Bech32 주소이며 `pubKeyHex`는 `0x`를 뺀 소문자 16진수 40자리입니다. SDK는 서명자를 검증하고 `v`가 `0/1` 또는 `27/28`인 서명을 `27/28`로 정규화한 뒤 65바이트 `r || s || v`를 루트 시드 파생에 사용합니다. [공통 파생 벡터](./test/fixtures/evm-derivation-v1.json)는 두 복구 비트를 모두 검증합니다.
+
+브라우저 클라이언트에서는 `await client.signEvmPrivacyRoot({ provider, account })`의 결과를 `client.derivePrivacyAccount(signed)`에 전달합니다. 프로필이 없어도 결과에 `walletType: "evm"`이 포함됩니다. 차폐 주소별로 노트 저장소를 분리하세요. Cosmos 프로필에서 Keplr는 `signArbitrary`를 사용합니다.
 
 ## Experimental One-Proof BatchTransfer V1
 

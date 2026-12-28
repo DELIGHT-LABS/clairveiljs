@@ -453,9 +453,6 @@ function validateBrowserWalletProfileContract(profile, {
     assertProfileKeplrCompatibility(profile);
   } else {
     if (wallet !== "metamask" && wallet !== "keplr") throw new Error("profile.wallet must be metamask or keplr for EVM profiles");
-    if (profile.accountPrefix === "maroo" && profile.shieldedPrefix !== "clairs") {
-      throw new Error("Maroo EVM profiles require shieldedPrefix clairs");
-    }
     for (const key of ["keplrCoinType", "gasPriceStep", "keplrChainInfo"]) {
       if (Object.prototype.hasOwnProperty.call(profile, key)) {
         throw new Error(`profile.${key} is not permitted for EVM profiles`);
@@ -1539,6 +1536,7 @@ export class ClairveilBrowserClient {
   }
 
   buildRootSigningMessage(address, pubKeyHex) {
+    if (this.profileTransport) this.privacyWalletType({ address, pubKeyHex });
     return buildRootSigningMessage(address, pubKeyHex, this);
   }
 
@@ -1571,7 +1569,8 @@ export class ClairveilBrowserClient {
   }
 
   walletTypeFromBody(body = {}) {
-    const walletType = walletTypeFromBody(body, this.defaultWalletType);
+    const inferredEvm = !this.profileTransport && isEvmAddress(body.pubKeyHex ?? body.pub_key_hex);
+    const walletType = walletTypeFromBody(body, inferredEvm ? "evm" : this.defaultWalletType);
     if (this.profileTransport && walletType !== this.profileTransport) {
       throw new ClairveilError(
         ClairveilErrorCode.INVALID_ARGUMENT,
@@ -1583,13 +1582,12 @@ export class ClairveilBrowserClient {
 
   privacyWalletType(body) {
     const walletType = this.walletTypeFromBody(body);
-    if (this.accountPrefix === "maroo") {
-      if (walletType !== "evm") throw new Error("Maroo privacy requires an EVM wallet with personal_sign");
-      if (this.shieldedPrefix !== "clairs") throw new Error("Maroo privacy requires the clairs shielded prefix");
-    }
-    if (walletType !== "evm") return walletType;
     const account = body.pubKeyHex ?? body.pub_key_hex;
-    if (typeof account !== "string" || evmAddressToBech32(account, this.accountPrefix) !== body.address) {
+    if (walletType !== "evm") {
+      if (isEvmAddress(account)) throw new Error("A 20-byte EVM account requires an EVM wallet");
+      return walletType;
+    }
+    if (!isEvmAddress(account) || evmAddressToBech32(account, this.accountPrefix) !== body.address) {
       throw new Error("EVM identity requires a matching Bech32 address and 20-byte account");
     }
     return walletType;

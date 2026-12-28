@@ -63,12 +63,12 @@ Cosmos and EVM profiles both contain the following fields.
 | --- | --- |
 | `id` | An ID of 1–128 characters that starts with an English letter or digit and uses only `A-Z`, `a-z`, `0-9`, `.`, `_`, and `-` |
 | `label`, `chainName` | 1–128 character strings shown to the user |
-| `transport` / `wallet` | `cosmos` / `keplr`, `evm` / `metamask` or `evm` / `keplr`. Maroo EVM requires `accountPrefix: "maroo"` and `shieldedPrefix: "clairs"`. |
+| `transport` / `wallet` | `cosmos` / `keplr`, `evm` / `metamask` or `evm` / `keplr`. For privacy root signatures, both EVM wallets use `personal_sign` and Keplr on Cosmos uses `signArbitrary`. |
 | `chainId` | Chain ID used for the Clairveil protocol domain and Cosmos sign docs |
 | `rpc` | Comet RPC base URL for the Clairveil chain |
 | `rest` | Primary Clairveil REST base URL |
 | `restEndpoints` | Optional REST candidate list. It cannot be empty or contain duplicates; `rest` is first in the effective order. |
-| `accountPrefix`, `shieldedPrefix` | Bech32 prefixes for account and shielded addresses |
+| `accountPrefix`, `shieldedPrefix` | Set both Bech32 prefixes to match the target chain. Changing `accountPrefix` changes the signed root message. Changing `shieldedPrefix` affects only the encoding of the shielded address. |
 | `denom`, `displayDenom`, `coinDecimals` | Minimal denom, display denom, and decimals |
 | `proverUrl` | Default HTTP prover base URL for transfer, withdraw, One-Proof batch, and Cosmos deposit. A path prefix is preserved when versioned prover routes are appended. |
 | `depositProofUrl` | Optional exact DepositCircuit endpoint override. Cosmos uses the canonical `createHttpDepositProofProviderV1` wire, or otherwise appends `/v1/prover/deposit` to `proverUrl`; EVM behavior remains explicit. |
