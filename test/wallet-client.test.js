@@ -1,5 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { EventEmitter } from "node:events";
 import { readFileSync } from "node:fs";
 import {
   ClairveilBrowserClient,
@@ -1767,6 +1768,99 @@ test("both minimal EVM examples ask the selected wallet to sign the Maroo messag
     await assert.rejects(run({ ...wallet, waitForDeposit: false, depositProofProvider: () => assert.fail("unexpected proof"),
       evmPrivacyPrecompileAddress: webEvmProfile().evmPrivacyPrecompileAddress }), /user declined/);
     assert.equal(prompts, 1);
+  }
+});
+
+test("minimal EVM flows switch to the added network before requesting accounts and signing", async () => {
+  const { runMinimalMetaMaskFlow } = await import("../examples/minimal-metamask-flow.js");
+  const { runMinimalKeplrEvmFlow } = await import("../examples/minimal-keplr-flow.js");
+  for (const run of [runMinimalMetaMaskFlow, runMinimalKeplrEvmFlow]) {
+    for (const autoSwitch of [true, false]) {
+      let chain = "0x1";
+      let added = false;
+      let switches = 0;
+      const provider = { async request({ method, params }) {
+        if (method === "eth_chainId") return chain;
+        if (method === "wallet_switchEthereumChain") {
+          switches++;
+          if (!added) throw Object.assign(new Error("unknown chain"), { code: 4902 });
+          chain = params[0].chainId;
+          return null;
+        }
+        if (method === "wallet_addEthereumChain") {
+          added = true;
+          if (autoSwitch) chain = params[0].chainId;
+          return null;
+        }
+        assert.equal(chain, "0x32f", method);
+        if (method === "eth_requestAccounts" || method === "eth_accounts") return ["0x" + "12".repeat(20)];
+        assert.equal(method, "personal_sign");
+        throw new Error("user declined");
+      } };
+      const wallet = run === runMinimalMetaMaskFlow ? { provider } : { keplr: { ethereum: provider } };
+      await assert.rejects(run({
+        ...wallet, waitForDeposit: false, depositProofProvider: () => assert.fail("unexpected proof"),
+        evmPrivacyPrecompileAddress: webEvmProfile().evmPrivacyPrecompileAddress
+      }), /user declined/);
+      assert.equal(switches, autoSwitch ? 1 : 2);
+    }
+  }
+});
+
+test("a failed switch or network change during account authorization prevents personal_sign", async () => {
+  const { runMinimalMetaMaskFlow } = await import("../examples/minimal-metamask-flow.js");
+  for (const step of ["wallet_switchEthereumChain", "eth_requestAccounts", "eth_accounts"]) {
+    let chain = step === "wallet_switchEthereumChain" ? "0x1" : "0x32f";
+    const provider = { async request({ method }) {
+      if (method === "eth_chainId") return chain;
+      if (method === step) chain = "0x1";
+      if (method === "wallet_switchEthereumChain") return null;
+      if (method === "eth_requestAccounts" || method === "eth_accounts") return ["0x" + "12".repeat(20)];
+      assert.fail("unexpected wallet request " + method);
+    } };
+    await assert.rejects(runMinimalMetaMaskFlow({
+      provider, waitForDeposit: false, depositProofProvider: () => assert.fail("unexpected proof"),
+      evmPrivacyPrecompileAddress: webEvmProfile().evmPrivacyPrecompileAddress
+    }), /wallet chain ID/);
+  }
+});
+
+test("a configured EVM client discards the signature when the network changes during approval", async () => {
+  const profile = webEvmProfile({ wallet: "keplr", accountPrefix: "maroo" });
+  const client = browserClient({ profile });
+  const { vectors: [account] } = JSON.parse(readFileSync(new URL("../fixtures/maroo-derivation-v1.json", import.meta.url)));
+  let chain = profile.evmChainId;
+  const provider = { async request({ method }) {
+    if (method === "eth_chainId") return chain;
+    if (method === "eth_accounts") return [account.evmAddress];
+    assert.equal(method, "personal_sign");
+    chain = "0x1";
+    return "0x" + account.modes.find(mode => mode.derivation === "personal-sign-v1").signatureHex;
+  } };
+  await assert.rejects(client.signEvmPrivacyRoot({ provider, account: account.evmAddress }), /wallet chain ID/);
+});
+
+test("configured root signing observes wallet events even while a stale network read resolves", async () => {
+  const profile = webEvmProfile({ accountPrefix: "maroo" });
+  const client = browserClient({ profile });
+  const { vectors: [account] } = JSON.parse(readFileSync(new URL("../fixtures/maroo-derivation-v1.json", import.meta.url)));
+  for (const event of ["chainChanged", "accountsChanged", "disconnect"]) {
+    const provider = new EventEmitter();
+    let prompts = 0;
+    provider.request = async ({ method }) => {
+      if (method === "eth_accounts") return [account.evmAddress];
+      if (method === "eth_chainId") {
+        if (event === "chainChanged") provider.emit(event, "0x1");
+        else if (prompts) provider.emit(event, ["0x" + "12".repeat(20)]);
+        return profile.evmChainId;
+      }
+      assert.equal(method, "personal_sign");
+      prompts++;
+      return "0x" + account.modes.find(mode => mode.derivation === "personal-sign-v1").signatureHex;
+    };
+    await assert.rejects(client.signEvmPrivacyRoot({ provider, account: account.evmAddress }), /changed/);
+    assert.equal(prompts, event === "chainChanged" ? 0 : 1);
+    assert.deepEqual(provider.eventNames(), []);
   }
 });
 

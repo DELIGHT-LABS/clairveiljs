@@ -73,7 +73,7 @@ export function scalarMultiply(point: Point, scalar: bigint | number | string): 
 export function deriveScalarFromSeed(seed: BytesLike): bigint;
 export function scalarToFixedHex(scalar: bigint | number | string): Hex;
 export function derivePubKeyFromScalar(scalar: bigint | number | string): Point;
-export function buildRootSigningMessage(address: ClairAddress, pubKeyHex: Hex): string;
+export function buildRootSigningMessage(address: ClairAddress, pubKeyHex: Hex, options?: Pick<PrefixOptions, "accountPrefix" | "shieldedPrefix">): string;
 export function computeRootSeed(address: ClairAddress, pubKeyBytes: BytesLike, signatureBytes: BytesLike): Uint8Array;
 export function deriveDomainSeed(rootSeed: BytesLike, domain: string): Uint8Array;
 export function deriveKeyPair(rootSeed: BytesLike, domain: string): KeyPair;
@@ -84,7 +84,7 @@ export function encodeShieldedAddress(spendPubKey: Point, viewPubKey: Point, opt
 export function canonicalizeShieldedAddressForOperationHash(address: string, options?: string | PrefixOptions): ShieldedAddress;
 export function decodeShieldedAddress(address: ShieldedAddress, options?: string | PrefixOptions): { spendPubKey: Point; viewPubKey: Point };
 export function deriveShieldedAddress(rootSeed: BytesLike, options?: PrefixOptions): ShieldedAddress;
-export function derivePrivacyMaterial(input: { address: ClairAddress; pubKeyHex: Hex; signatureBase64: Base64; shieldedPrefix?: string }): PrivacyMaterial;
+export function derivePrivacyMaterial(input: { address: ClairAddress; pubKeyHex: Hex; signatureBase64: Base64; accountPrefix?: string; shieldedPrefix?: string }): PrivacyMaterial;
 export function mimcHash(...data: Array<bigint | number | string | BytesLike>): bigint;
 export function hashStringToField(value: string): bigint;
 export function asymDecrypt(ciphertextBytes: BytesLike, scalar: bigint | number | string): Uint8Array;

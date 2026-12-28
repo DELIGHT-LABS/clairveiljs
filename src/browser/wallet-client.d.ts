@@ -1397,7 +1397,7 @@ export function createClairveilBrowserClient(
 export function validateBrowserWalletProfile<TProfile extends BrowserWalletProfile>(profile: TProfile): TProfile;
 export function validateClairveilWebClientConfig(config: ClairveilWebClientConfig | object): ValidatedClairveilWebClientConfig;
 export function resolveActiveClairveilWebClientProfile(config: ClairveilWebClientConfig | object): BrowserWalletProfile;
-export function buildRootSigningMessage(address: ClairAddress, pubKeyHex: Hex): string;
+export { buildRootSigningMessage } from "../core/crypto.js";
 export function evmAddressToBech32(address: string, prefix: string): string;
 export function verifySignerPubKey(address: ClairAddress, pubKeyHex: Hex): object;
 

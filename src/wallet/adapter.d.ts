@@ -28,7 +28,7 @@ export interface WalletAdapter {
 }
 
 export function createWalletAdapter(input?: WalletAdapterLike): WalletAdapter;
-export function derivePrivacyMaterialFromWallet(walletLike: WalletAdapterLike, options?: { shieldedPrefix?: string }): Promise<PrivacyMaterial>;
+export function derivePrivacyMaterialFromWallet(walletLike: WalletAdapterLike, options?: { accountPrefix?: string; shieldedPrefix?: string }): Promise<PrivacyMaterial>;
 export function createKeplrWalletAdapter(input: { keplr: object; chainId: string; address?: ClairAddress; accountPrefix?: string }): WalletAdapter;
 export function createOfflineSignerWalletAdapter(input: {
   signer: object;

@@ -155,6 +155,60 @@ test("Maroo never retries a rejected personal_sign prompt", async () => {
 
 const clientOptions = { accountPrefix: "maroo", rpc: "http://localhost:26657", rest: "http://localhost:1317", chainId: "test-1" };
 
+test("native Maroo clients reject a different chain's valid EVM root, including disclosures", async () => {
+  const client = sdk.createClairveilClient(clientOptions);
+  const identity = signedEvmIdentity("clair");
+  assert.throws(() => client.derivePrivacyAccount(identity), /account prefix/);
+  await assert.rejects(client.decodeUserDisclosure({
+    ...identity, output: { userDisclosureMode: 2 }, skipSignerPubKeyCheck: true
+  }), /account prefix/);
+  const other = sdk.createClairveilClient({ ...clientOptions, accountPrefix: "clair" });
+  assert.throws(() => other.derivePrivacyAccount(signedEvmIdentity("maroo")), /account prefix/);
+});
+
+test("a Maroo client cannot build a foreign signing request or reuse foreign wallet material", async () => {
+  const client = sdk.createClairveilClient(clientOptions);
+  const browser = new ClairveilBrowserClient(clientOptions);
+  const foreign = signedEvmIdentity("clair");
+  const material = sdk.derivePrivacyMaterial(foreign);
+  client.scanNotes = () => assert.fail("unexpected scan with another chain's root");
+  await assert.rejects(client.scanWalletNotes({ material, noteStore: new MemoryNoteStore() }), /account prefix/);
+  await assert.rejects(client.prepareDeposit({ material, amount: "1uclair" }), /account prefix/);
+  await assert.rejects(client.prepareRelayWithdraw({ material, chainNowUnix: 100 }), /account prefix/);
+  assert.throws(() => browser.buildRootSigningMessage(foreign.address, foreign.pubKeyHex), /account prefix/);
+});
+
+test("native Maroo clients check a wallet's chain before requesting any signature", async () => {
+  const client = sdk.createClairveilClient(clientOptions);
+  let prompts = 0;
+  const cosmos = sdk.createKeplrWalletAdapter({
+    chainId: "clair-1", accountPrefix: "clair", keplr: {
+      async enable() {},
+      async getKey() {
+        return { bech32Address: sdk.cosmosAddressFromPubKey(first.compressedPublicKeyHex), pubKey: bytes(first.compressedPublicKeyHex) };
+      },
+      async signArbitrary() { prompts++; return { signature: Buffer.alloc(64, 1).toString("base64") }; }
+    }
+  });
+  const evm = signedEvmIdentity("clair");
+  for (const wallet of [cosmos, {
+    ...evm, signPrivacyRoot() { prompts++; return Buffer.from(evm.signatureBase64, "base64"); }
+  }]) {
+    await assert.rejects(client.deriveWalletPrivacyMaterial(wallet), /account prefix/);
+  }
+  assert.equal(prompts, 0);
+});
+
+test("Maroo roots require clairs before signing or deriving a shielded address", async () => {
+  const identity = signedEvmIdentity("maroo");
+  const client = sdk.createClairveilClient({ ...clientOptions, shieldedPrefix: "maroos" });
+  assert.throws(() => client.derivePrivacyAccount(identity), /clairs/);
+  assert.throws(() => sdk.derivePrivacyMaterial({ ...identity, shieldedPrefix: "maroos" }), /clairs/);
+  await assert.rejects(client.deriveWalletPrivacyMaterial({
+    ...identity, signPrivacyRoot: () => assert.fail("unexpected signature request")
+  }), /clairs/);
+});
+
 test("direct EVM derivation verifies the signer and normalizes the same root as the wallet on other prefixes", async () => {
   const browser = new ClairveilBrowserClient({ ...clientOptions, accountPrefix: "clair" });
   const identity = signedEvmIdentity("clair");
@@ -202,10 +256,15 @@ test("Cosmos root derivation keeps signArbitrary bytes without EVM recovery proc
 
 test("all entry points normalize Cosmos key spelling and require a Maroo EVM account", () => {
   const client = new ClairveilBrowserClient(clientOptions);
+  const cosmos = new ClairveilBrowserClient({ ...clientOptions, accountPrefix: "clair" });
   const address = sdk.cosmosAddressFromPubKey(first.compressedPublicKeyHex);
   const expected = `clairveil-root-v1\naddress:${address}\npubkey:${first.compressedPublicKeyHex}`;
   for (const key of [first.compressedPublicKeyHex.toUpperCase(), "0x" + first.compressedPublicKeyHex]) {
-    for (const build of [cosmosMessage, sdk.buildRootSigningMessage, client.buildRootSigningMessage.bind(client)]) {
+    assert.equal(cosmos.buildRootSigningMessage(address, key), expected);
+    assert.throws(() => client.buildRootSigningMessage(address, key), /account prefix/);
+    assert.throws(() => client.buildRootSigningMessage(first.address, key), /Maroo/);
+    assert.equal(client.buildRootSigningMessage(first.address, first.evmAddress.toUpperCase()), personal(first).message);
+    for (const build of [cosmosMessage, sdk.buildRootSigningMessage]) {
       assert.equal(build(address, key), expected);
       assert.throws(() => build(first.address, key), /Maroo/);
       assert.equal(build(first.address, first.evmAddress.toUpperCase()), personal(first).message);

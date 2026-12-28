@@ -1539,7 +1539,7 @@ export class ClairveilBrowserClient {
   }
 
   buildRootSigningMessage(address, pubKeyHex) {
-    return buildRootSigningMessage(address, pubKeyHex);
+    return buildRootSigningMessage(address, pubKeyHex, this);
   }
 
   verifySignerPubKey(address, pubKeyHex) {
@@ -1559,7 +1559,9 @@ export class ClairveilBrowserClient {
     const { evmAddress, address, pubKeyHex } = this.evmAccountIdentity(account);
     this.privacyWalletType({ walletType: "evm", address, pubKeyHex });
     const wallet = createEip1193WalletAdapter({ provider, account: evmAddress });
-    const signature = await wallet.signPrivacyRoot(utf8Bytes(buildRootSigningMessage(address, pubKeyHex)));
+    const signature = await wallet.signPrivacyRoot(utf8Bytes(this.buildRootSigningMessage(address, pubKeyHex)), {
+      expectedChainId: this.evmChainId
+    });
     return { walletType: "evm", address, pubKeyHex, signatureBase64: base64FromBytes(bytesFromHex(signature)) };
   }
 
@@ -1599,6 +1601,7 @@ export class ClairveilBrowserClient {
       address: body.address,
       pubKeyHex: body.pubKeyHex ?? body.pub_key_hex,
       signatureBase64: body.signatureBase64 ?? body.signature_base64,
+      accountPrefix: this.accountPrefix,
       shieldedPrefix: this.shieldedPrefix
     });
     if (walletType !== "evm") {

@@ -12,6 +12,7 @@ import {
   UserDisclosureMode
 } from "../generated/clairveil/privacy/v1/tx.js";
 import {
+  buildRootSigningMessage,
   bytesFromHex,
   bytesToBigIntBE,
   decodeShieldedAddress,
@@ -1915,6 +1916,22 @@ function indexedTxToRestish(tx) {
   };
 }
 
+async function resolveWalletMaterial(client, material, wallet) {
+  if (!material) return client.deriveWalletPrivacyMaterial(wallet);
+  // Supplied wallet material skips the adapter. Bind it to the same Maroo
+  // signing context before using the root for a scan or a transaction.
+  if (client.accountPrefix === "maroo" || /^maroo1/i.test(String(material.address).trim())) {
+    const { address, pubKeyHex, signingMessage } = material;
+    if (!address || !pubKeyHex) {
+      throw new Error("Maroo wallet and note store operations require the address and 20-byte EVM account");
+    }
+    if (buildRootSigningMessage(address, pubKeyHex, client) !== signingMessage) {
+      throw new Error("Maroo privacy material does not match the wallet signing message");
+    }
+  }
+  return material;
+}
+
 async function resolvePreparationContext(client, { privacyIdentity, chainActor, material, wallet, executionBuilder, scanOnly = false }) {
   if (privacyIdentity !== undefined || chainActor !== undefined) {
     if (!privacyIdentity || material !== undefined || wallet !== undefined) throw new Error("independent identity cannot mix legacy material or wallet setup");
@@ -1938,9 +1955,9 @@ async function resolvePreparationContext(client, { privacyIdentity, chainActor, 
       bindMarooStore: client.accountPrefix === "maroo"
     };
   }
-  const resolved = material || await client.deriveWalletPrivacyMaterial(wallet);
+  const resolved = await resolveWalletMaterial(client, material, wallet);
   const { address, pubKeyHex, rootSeed, shieldedAddress } = resolved;
-  const bindMarooStore = client.accountPrefix === "maroo" || /^maroo1/i.test(String(address).trim());
+  const bindMarooStore = client.accountPrefix === "maroo";
   return {
     identity: { rootSeed, publicIdentity: { shieldedAddress } },
     actor: { address, pubKeyHex },
@@ -2505,6 +2522,7 @@ function deriveDisclosureMaterial(client, signer) {
     address: signer.address,
     pubKeyHex,
     signatureBase64: signer.signatureBase64 ?? signer.signature_base64,
+    accountPrefix: client.accountPrefix,
     shieldedPrefix: client.shieldedPrefix
   });
 }
@@ -3385,6 +3403,7 @@ export class ClairveilJS {
 
   async deriveWalletPrivacyMaterial(wallet) {
     return derivePrivacyMaterialFromWallet(wallet, {
+      accountPrefix: this.accountPrefix,
       shieldedPrefix: this.shieldedPrefix
     });
   }
@@ -3817,6 +3836,7 @@ export class ClairveilJS {
       address,
       pubKeyHex: pubKeyHex ?? pub_key_hex,
       signatureBase64: signatureBase64 ?? signature_base64,
+      accountPrefix: this.accountPrefix,
       shieldedPrefix: this.shieldedPrefix
     });
     return {
@@ -4764,7 +4784,7 @@ export class ClairveilJS {
       strictPrivacyScan,
       strict_privacy_scan
     });
-    const privacy = material || await this.deriveWalletPrivacyMaterial(wallet);
+    const privacy = await resolveWalletMaterial(this, material, wallet);
     if (scanOptions.scanSource != null &&
         String(scanOptions.scanSource).trim() !== "privacy_scan") {
       throw new Error("one-proof batch transfer only supports the typed privacy_scan source");
@@ -5861,7 +5881,7 @@ export class ClairveilJS {
       strictPrivacyScan,
       strict_privacy_scan
     });
-    const privacy = material || await this.deriveWalletPrivacyMaterial(wallet);
+    const privacy = await resolveWalletMaterial(this, material, wallet);
     const scanResult = await this.scanNotes({
       rootSeed: privacy.rootSeed,
       ...scanOptions,

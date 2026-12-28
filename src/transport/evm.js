@@ -1819,15 +1819,30 @@ export function createEip1193WalletAdapter({ provider, account } = {}) {
     async getChainId() {
       return provider.request({ method: "eth_chainId", params: [] });
     },
-    async signPrivacyRoot(messageBytes) {
+    async signPrivacyRoot(messageBytes, { expectedChainId } = {}) {
       const message = Uint8Array.from(messageBytes);
+      const chainId = normalizedEvmQuantity(expectedChainId, "expectedChainId");
       const address = await this.getAddress();
       const isMaroo = equalBytes(message, marooRootIdentity(address).message);
       const allowSecondary = account !== undefined && !isMaroo;
-      if (account !== undefined) await assertRootAccount(provider, address, allowSecondary);
-      const signature = await requestRootSignature(provider, message, address, allowSecondary);
-      const normalized = verifyEvmRootSignature(message, signature, address.slice(2));
-      return with0x(hexFromBytes(normalized));
+      // An in-flight RPC can return the old snapshot after a wallet event.
+      const events = typeof provider.on === "function" && typeof provider.removeListener === "function"
+        ? ["accountsChanged", "chainChanged", "disconnect"] : [];
+      let changed = false;
+      const invalidate = () => { changed = true; };
+      try {
+        for (const event of events) provider.on(event, invalidate);
+        if (account !== undefined) await assertRootAccount(provider, address, allowSecondary);
+        if (chainId) await assertWalletEvmChainId(this, chainId);
+        if (changed) throw new Error("EVM wallet changed before root signing");
+        const signature = await requestRootSignature(provider, message, address, allowSecondary);
+        if (chainId) await assertWalletEvmChainId(this, chainId);
+        if (changed) throw new Error("EVM wallet changed during root signing");
+        const normalized = verifyEvmRootSignature(message, signature, address.slice(2));
+        return with0x(hexFromBytes(normalized));
+      } finally {
+        for (const event of events) provider.removeListener(event, invalidate);
+      }
     },
     async signTypedData(typedData) {
       const address = await this.getAddress();

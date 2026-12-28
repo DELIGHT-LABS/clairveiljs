@@ -7,27 +7,26 @@ async function ensureEvmChain(provider, {
   chainName = "Clairveil EVM",
   nativeCurrency = { name: "CLAIR", symbol: "CLAIR", decimals: 18 }
 }) {
-  if (!evmChainId) return;
-  if (BigInt(await provider.request({ method: "eth_chainId" })) === BigInt(evmChainId)) return;
+  const onTargetChain = async () => BigInt(await provider.request({ method: "eth_chainId" })) === BigInt(evmChainId);
+  const switchChain = () => provider.request({
+    method: "wallet_switchEthereumChain",
+    params: [{ chainId: evmChainId }]
+  });
+  if (await onTargetChain()) return;
   try {
-    await provider.request({
-      method: "wallet_switchEthereumChain",
-      params: [{ chainId: evmChainId }]
-    });
-    return;
+    await switchChain();
   } catch (error) {
     if (error?.code !== 4902 || !evmRpc) throw error;
+    await provider.request({
+      method: "wallet_addEthereumChain",
+      params: [{ chainId: evmChainId, chainName, rpcUrls: [evmRpc], nativeCurrency }]
+    });
+    if (await onTargetChain()) return;
+    await switchChain();
   }
-
-  await provider.request({
-    method: "wallet_addEthereumChain",
-    params: [{
-      chainId: evmChainId,
-      chainName,
-      rpcUrls: [evmRpc],
-      nativeCurrency
-    }]
-  });
+  if (!await onTargetChain()) {
+    throw new Error(`EVM wallet chain ID does not match configured evmChainId ${evmChainId}`);
+  }
 }
 
 async function latestChainBlockTimeUnix(rest) {

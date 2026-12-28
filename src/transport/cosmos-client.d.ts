@@ -710,7 +710,6 @@ export function createClairveilRegistry(
 ): ClairveilRegistry;
 export function normalizeRpcEndpoint(rpc: string): string;
 export function normalizeRestEndpoint(rest: string): string;
-export function buildRootSigningMessage(address: ClairAddress, pubKeyHex: Hex): string;
 export function cosmosAddressFromPubKey(pubKeyHex: Hex, prefix?: string): ClairAddress;
 export function verifySignerPubKey(address: ClairAddress, pubKeyHex: Hex, prefix?: string): {
   address: ClairAddress;

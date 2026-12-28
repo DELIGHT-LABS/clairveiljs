@@ -365,10 +365,21 @@ function isEvmRootKey(pubKeyHex) {
   return pubKeyHex.length === 40;
 }
 
-export function buildRootSigningMessage(address, pubKeyHex) {
+export function buildRootSigningMessage(address, pubKeyHex, { accountPrefix, shieldedPrefix } = {}) {
   const key = normalizeHex(pubKeyHex, "pubKeyHex");
-  if (/^maroo1/i.test(String(address).trim()) && !isEvmRootKey(key)) {
-    throw new Error("Maroo personal_sign requires the matching 20-byte EVM account");
+  if (accountPrefix != null) {
+    const expected = normalizeBech32Prefix(accountPrefix, "account prefix");
+    if (typeof address !== "string" || !address.startsWith(`${expected}1`)) {
+      throw new Error(`Privacy root account prefix mismatch: expected ${expected}`);
+    }
+  }
+  if (/^maroo1/i.test(String(address).trim())) {
+    if (!isEvmRootKey(key)) {
+      throw new Error("Maroo personal_sign requires the matching 20-byte EVM account");
+    }
+    if (shieldedPrefixFromOptions({ shieldedPrefix }) !== "clairs") {
+      throw new Error("Maroo privacy requires the clairs shielded prefix");
+    }
   }
   if (isEvmRootKey(key)) {
     const prefix = normalizeBech32Prefix(String(address).split("1", 1)[0], "account prefix");
@@ -383,9 +394,9 @@ export function buildRootSigningMessage(address, pubKeyHex) {
   ].join("\n");
 }
 
-function deriveSignedRoot(address, pubKeyBytes, signatureBytes) {
+function deriveSignedRoot(address, pubKeyBytes, signatureBytes, prefixes) {
   const pubKeyHex = hexFromBytes(pubKeyBytes);
-  const signingMessage = buildRootSigningMessage(address, pubKeyHex);
+  const signingMessage = buildRootSigningMessage(address, pubKeyHex, prefixes);
   const signature = isEvmRootKey(pubKeyHex)
     ? verifyEvmRootSignature(utf8Bytes(signingMessage), signatureBytes, pubKeyHex)
     : signatureBytes;
@@ -516,14 +527,14 @@ export function deriveShieldedAddress(rootSeed, options = {}) {
   return encodeShieldedAddress(spend.pubKey, view.pubKey, options);
 }
 
-export function derivePrivacyMaterial({ address, pubKeyHex, signatureBase64, shieldedPrefix } = {}) {
+export function derivePrivacyMaterial({ address, pubKeyHex, signatureBase64, accountPrefix, shieldedPrefix } = {}) {
   const pubKeyBytes = bytesFromHex(pubKeyHex, "pubKeyHex");
   const signatureBytes = bytesFromBase64(signatureBase64, "signatureBase64");
   if (signatureBytes.length === 0) {
     throw new Error("signatureBase64 must decode to bytes");
   }
   const { rootSeed, pubKeyHex: normalizedPubKeyHex, signingMessage, signature } =
-    deriveSignedRoot(address, pubKeyBytes, signatureBytes);
+    deriveSignedRoot(address, pubKeyBytes, signatureBytes, { accountPrefix, shieldedPrefix });
   const disclosure = deriveDisclosureKeys(rootSeed);
   return {
     address,

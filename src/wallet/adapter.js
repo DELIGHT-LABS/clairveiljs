@@ -76,7 +76,11 @@ export async function derivePrivacyMaterialFromWallet(walletLike, options = {}) 
   const wallet = createWalletAdapter(walletLike);
   const address = await wallet.getAddress();
   const pubKeyHex = await wallet.getPubKeyHex();
-  const signingMessage = buildRootSigningMessage(address, pubKeyHex);
+  const prefixes = {
+    accountPrefix: options.accountPrefix,
+    shieldedPrefix: options.shieldedPrefix ?? walletLike?.shieldedPrefix
+  };
+  const signingMessage = buildRootSigningMessage(address, pubKeyHex, prefixes);
   const messageBytes = utf8Bytes(signingMessage);
   const signature = await wallet.signPrivacyRoot(messageBytes, {
     address,
@@ -87,7 +91,7 @@ export async function derivePrivacyMaterialFromWallet(walletLike, options = {}) 
     address,
     pubKeyHex,
     signatureBase64: base64FromBytes(signature),
-    shieldedPrefix: options.shieldedPrefix ?? walletLike?.shieldedPrefix
+    ...prefixes
   });
 }
 

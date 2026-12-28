@@ -344,7 +344,7 @@ export interface Eip1193WalletAdapter {
   getAddress(): Promise<string>;
   /** Returns the connected wallet's EIP-155 chain ID before transaction submission. */
   getChainId(): Promise<EvmQuantity>;
-  signPrivacyRoot(messageBytes: Uint8Array): Promise<PrefixedHex>;
+  signPrivacyRoot(messageBytes: Uint8Array, options?: { expectedChainId?: string }): Promise<PrefixedHex>;
   signTypedData(typedData: EvmPrivacyAuthorizationTypedData): Promise<Hex | string>;
   sendTransaction(transaction: EvmTransactionRequest): Promise<Hex | string>;
   call(transaction: EvmCallRequest, blockTag?: EvmBlockTag): Promise<Hex | string>;
