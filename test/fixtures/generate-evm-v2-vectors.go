@@ -1,4 +1,4 @@
-// Run from the pinned Maroo module. Synthetic ABI bytes, not executable proofs.
+// Run from the pinned EVM host module to generate synthetic ABI vectors.
 package main
 
 import (

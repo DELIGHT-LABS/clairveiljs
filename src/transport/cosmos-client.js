@@ -1,3 +1,4 @@
+import { isEvmRootKey } from "../core/evm-root.js";
 import { createPrivacyIdentity } from "../wallet-kernel/identity.js";
 import { queryActiveAuditSnapshotV2 } from "../privacy/audit-config-v2.js";
 import { toBech32 } from "@cosmjs/encoding";
@@ -1917,35 +1918,33 @@ function indexedTxToRestish(tx) {
 
 async function resolveWalletMaterial(client, material, wallet) {
   if (!material) return client.deriveWalletPrivacyMaterial(wallet);
-  // Supplied wallet material skips the adapter. Bind it to the same Maroo
-  // signing context before using the root for a scan or a transaction.
-  if (client.accountPrefix === "maroo" || /^maroo1/i.test(String(material.address).trim())) {
-    const { address, pubKeyHex, signingMessage, signatureBase64, rootSeed, shieldedAddress } = material;
+  // Supplied material bypasses the wallet adapter. Check the signed identity
+  // before using its root, including when restoring a cached EVM wallet.
+  const { address, pubKeyHex, signingMessage, signatureBase64, rootSeed, shieldedAddress } = material;
+  const evm = isEvmRootKey(pubKeyHex);
+  if (evm || signingMessage) {
     if (!address || !pubKeyHex) {
-      throw new Error("Maroo wallet and note store operations require the address and 20-byte EVM account");
+      throw new Error("Wallet and note store operations require an address and signing key");
     }
-    const { accountPrefix, shieldedPrefix } = client;
-    const signed = signatureBase64 === undefined ? undefined : derivePrivacyMaterial({
-      address, pubKeyHex, signatureBase64, accountPrefix, shieldedPrefix
-    });
-    if ((signed?.signingMessage ?? buildRootSigningMessage(address, pubKeyHex, client)) !== signingMessage) {
-      throw new Error("Maroo privacy material does not match the wallet signing message");
+    if (buildRootSigningMessage(address, pubKeyHex, client) !== signingMessage) {
+      throw new Error("Privacy material does not match the wallet signing message");
     }
-    if (signed) {
-      if (signed.rootSeedHex !== hexFromBytes(rootSeed) || signed.shieldedAddress !== shieldedAddress) {
-        throw new Error("Maroo rootSeed and shielded address must match the wallet signature");
-      }
-      return signed;
-    }
-    // A cache may omit the signature. Use a private copy of the checked root
-    // so caller mutations cannot change it while a scan or transaction awaits.
-    const identity = createPrivacyIdentity({ rootSeed, shieldedPrefix });
-    if (identity.publicIdentity.shieldedAddress !== shieldedAddress) {
-      throw new Error("Maroo shielded address does not match rootSeed");
-    }
-    return { ...material, rootSeed: identity.rootSeed, disclosurePubKeyHex: identity.publicIdentity.disclosurePubKeyHex };
   }
-  return material;
+  if (!evm) return material;
+  const { accountPrefix, shieldedPrefix } = client;
+  if (signatureBase64 !== undefined) {
+    const signed = derivePrivacyMaterial({ address, pubKeyHex, signatureBase64, accountPrefix, shieldedPrefix });
+    if (signed.rootSeedHex !== hexFromBytes(rootSeed) || signed.shieldedAddress !== shieldedAddress) {
+      throw new Error("EVM rootSeed and shielded address must match the wallet signature");
+    }
+    return signed;
+  }
+  // A cache may omit the signature. Snapshot the checked root before awaiting.
+  const identity = createPrivacyIdentity({ rootSeed, shieldedPrefix });
+  if (identity.publicIdentity.shieldedAddress !== shieldedAddress) {
+    throw new Error("EVM shielded address does not match rootSeed");
+  }
+  return { ...material, rootSeed: identity.rootSeed, disclosurePubKeyHex: identity.publicIdentity.disclosurePubKeyHex };
 }
 
 async function resolvePreparationContext(client, { privacyIdentity, chainActor, material, wallet, executionBuilder, scanOnly = false }) {
@@ -1968,29 +1967,29 @@ async function resolvePreparationContext(client, { privacyIdentity, chainActor, 
       creator: actor?.namespace === "eip155" ? toBech32(client.accountPrefix, rawBytesFromHex(actor.address.slice(2), "EVM actor")) : actor?.address,
       publicAccount: identity.publicIdentity,
       ownerId: identity.publicIdentity.shieldedAddress,
-      bindMarooStore: client.accountPrefix === "maroo"
+      bindShieldedStore: true
     };
   }
   const resolved = await resolveWalletMaterial(client, material, wallet);
   const { address, pubKeyHex, rootSeed, shieldedAddress } = resolved;
-  const bindMarooStore = client.accountPrefix === "maroo";
+  const bindShieldedStore = isEvmRootKey(pubKeyHex);
   return {
     identity: { rootSeed, publicIdentity: { shieldedAddress } },
     actor: { address, pubKeyHex },
     creator: address,
     publicAccount: publicPrivacyAccount(resolved),
-    ownerId: bindMarooStore ? shieldedAddress : address,
-    bindMarooStore
+    ownerId: bindShieldedStore ? shieldedAddress : address,
+    bindShieldedStore
   };
 }
 
 // Never resume a cursor or merge notes belonging to a different account.
-function assertMarooNoteStore(cached, context) {
+function assertShieldedNoteStore(cached, context) {
   if (cached.owner === context.ownerId) return;
   const empty = !cached.scanCursor && !cached.notes?.length && !cached.lastScannedTxHash &&
     !Number(cached.lastScannedHeight || 0) && !Number(cached.lastScannedSequence || 0);
   if (empty && !cached.owner) return;
-  throw new Error("Maroo note store identity mismatch. Use a separate store for this shielded address and rescan.");
+  throw new Error("Shielded note store identity mismatch. Use a separate store for this shielded address and rescan.");
 }
 
 function publicPrivacyAccount(material) {
@@ -2533,8 +2532,8 @@ async function markSigningReservationRejected(context, error) {
 function deriveDisclosureMaterial(client, signer) {
   const pubKeyHex = signer.pubKeyHex ?? signer.pub_key_hex;
   const skipSignerCheck = signer.skipSignerPubKeyCheck ?? signer.skip_signer_pubkey_check;
-  // Maroo carries the EVM account in pubKeyHex. derivePrivacyMaterial verifies its address and personal_sign signature.
-  if (client.accountPrefix !== "maroo" && !skipSignerCheck) {
+  // derivePrivacyMaterial verifies the EVM address and personal_sign signature.
+  if (!isEvmRootKey(pubKeyHex) && !skipSignerCheck) {
     assertSignerPubKey(signer.address, pubKeyHex, client.bech32Prefix);
   }
   return derivePrivacyMaterial({
@@ -2884,8 +2883,7 @@ export class ClairveilJS {
     this.chainId = chainId;
     this.accountPrefix = normalizeBech32Prefix(accountPrefix ?? bech32Prefix ?? defaultAccountPrefix, "accountPrefix");
     this.bech32Prefix = this.accountPrefix;
-    this.shieldedPrefix = normalizeBech32Prefix(shieldedPrefix ??
-      (this.accountPrefix === "maroo" ? "clairs" : `${this.accountPrefix}s`), "shieldedPrefix");
+    this.shieldedPrefix = normalizeBech32Prefix(shieldedPrefix ?? `${this.accountPrefix}s`, "shieldedPrefix");
     this.defaultDenom = String(assetDenom ?? defaultDenom ?? defaultAssetDenom);
     this.registry = registry;
     this.queryTimeoutMs = normalizeTimeoutMs(fetchTimeoutMs ?? queryTimeoutMs, "queryTimeoutMs");
@@ -4012,9 +4010,9 @@ export class ClairveilJS {
       strict_privacy_scan
     });
     const context = await resolvePreparationContext(this, { privacyIdentity, chainActor, material, wallet, scanOnly: true });
-    if (noteStore && (context.bindMarooStore || walletScanOptions.after == null)) {
+    if (noteStore && (context.bindShieldedStore || walletScanOptions.after == null)) {
       const cached = await noteStore.load();
-      if (context.bindMarooStore) assertMarooNoteStore(cached, context);
+      if (context.bindShieldedStore) assertShieldedNoteStore(cached, context);
       if (walletScanOptions.after == null && cached.scanCursor?.source === "privacy_scan") {
         const next = nextPrivacyScanOptions(cached.scanCursor, walletScanOptions);
         walletScanOptions.after = next.after;
@@ -4029,9 +4027,9 @@ export class ClairveilJS {
     });
     if (noteStore) {
       const mergeOptions = { owner: context.ownerId };
-      if (context.bindMarooStore) {
+      if (context.bindShieldedStore) {
         const current = await noteStore.load();
-        assertMarooNoteStore(current, context);
+        assertShieldedNoteStore(current, context);
         mergeOptions.expectedOwner = current.owner;
       }
       await noteStore.mergeScanResult(scan, mergeOptions);

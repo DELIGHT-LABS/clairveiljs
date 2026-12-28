@@ -1087,7 +1087,7 @@ test("wallet adapter rejects untyped signatures before deriving keys", async () 
 });
 
 test("EIP-1193 wallet adapter verifies, normalizes and returns 0x-prefixed privacy root signatures", async () => {
-  const { vectors: [account] } = JSON.parse(readFileSync(new URL("../fixtures/maroo-derivation-v1.json", import.meta.url)));
+  const { vectors: [account] } = JSON.parse(readFileSync(new URL("./fixtures/evm-derivation-v1.json", import.meta.url)));
   const expected = account.modes.find(mode => mode.derivation === "personal-sign-v1");
   const message = new TextEncoder().encode(expected.message);
   const raw = Buffer.from(expected.signatureHex, "hex");
@@ -10226,7 +10226,7 @@ test("ABI encoder uses Solidity offsets for bytes arrays inside tuples", () => {
   assert.equal(word(5), "80".padStart(64, "0"));
 });
 
-test("Cosmos client disclosure decode can skip signer pubkey checks for EVM identity material", async () => {
+test("native disclosure verifies EVM accounts and still checks Cosmos public keys", async () => {
   const client = createClairveilClient({
     rest: "http://127.0.0.1:1",
     rpc: "http://127.0.0.1:2",
@@ -10246,10 +10246,9 @@ test("Cosmos client disclosure decode can skip signer pubkey checks for EVM iden
     ...signedEvmIdentity("demo")
   };
 
-  await assert.rejects(
-    () => client.decodeUserDisclosure(input),
-    /signer address\/pubKey mismatch/
-  );
+  await assert.rejects(client.decodeUserDisclosure(input), /selected transfer has no user disclosure/);
+  const mismatchedCosmos = { ...input, pubKeyHex: "02".repeat(33) };
+  await assert.rejects(client.decodeUserDisclosure(mismatchedCosmos), /signer address\/pubKey mismatch/);
   await assert.rejects(
     () => client.decodeUserDisclosure({ ...input, skipSignerPubKeyCheck: true }),
     /selected transfer has no user disclosure/

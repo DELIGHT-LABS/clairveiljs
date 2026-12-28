@@ -62,7 +62,7 @@ export interface AuditQueryProviderV2 {
   key(options: { epoch: string; height: string }): Promise<object>;
 }
 export interface AuditSnapshotOptionsV2 {
-  /** Host SDK address codec prefix; defaults to clair. Explicitly pin maroo for Maroo. */
+  /** Set the host chain's Bech32 account prefix. Defaults to clair. */
   accountPrefix?: string;
   expectedCircuitIdentity: AuditCircuitIdentityInputV2;
   /** Exact local manifest bytes, never a server-provided label. */

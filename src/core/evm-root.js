@@ -2,6 +2,28 @@ import { secp256k1 } from "@noble/curves/secp256k1.js";
 import { keccak_256 } from "@noble/hashes/sha3.js";
 import { concatBytes, hexFromBytes, utf8Bytes } from "./browser-crypto.js";
 
+// EVM roots carry a 20-byte account in the pubkey field on every network.
+export function isEvmRootKey(value) {
+  return typeof value === "string" && /^(?:0x)?[0-9a-f]{40}$/i.test(value.trim());
+}
+
+function accountFromPoint(point) {
+  return hexFromBytes(keccak_256(point.toBytes(false).subarray(1)).subarray(12));
+}
+
+// A wallet may supply its actual secp256k1 key for an EVM account. Detect
+// that mix-up before it can select the Cosmos signing path.
+export function matchesEvmPublicKey(key, accountBytes) {
+  if (accountBytes.length !== 20) return false;
+  let point;
+  try {
+    point = secp256k1.Point.fromHex(key);
+  } catch {
+    return false;
+  }
+  return accountFromPoint(point) === hexFromBytes(accountBytes);
+}
+
 // Only personal_sign roots use this encoding. Cosmos, transactions and
 // typed-data signatures retain their own byte formats.
 export function verifyEvmRootSignature(message, signature, accountHex) {
@@ -15,8 +37,7 @@ export function verifyEvmRootSignature(message, signature, accountHex) {
   try {
     const parsed = secp256k1.Signature.fromBytes(signature.subarray(0, 64), "compact");
     if (parsed.hasHighS()) throw new Error();
-    const publicKey = parsed.addRecoveryBit(parity).recoverPublicKey(digest).toBytes(false);
-    recovered = hexFromBytes(keccak_256(publicKey.subarray(1)).subarray(12));
+    recovered = accountFromPoint(parsed.addRecoveryBit(parity).recoverPublicKey(digest));
   } catch {
     throw new Error("Invalid personal_sign signature");
   }

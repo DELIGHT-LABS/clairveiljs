@@ -14,7 +14,7 @@ export function runMinimalKeplrEvmFlow({ keplr = window.keplr, ...options }) {
   return runMinimalEvmFlow({ ...options, provider: keplr?.ethereum, wallet: "keplr" });
 }
 
-// Cosmos chains use signArbitrary. For Maroo use runMinimalKeplrEvmFlow.
+// Cosmos uses signArbitrary. Use runMinimalKeplrEvmFlow for EVM personal_sign.
 export async function runMinimalClairveilFlow({
   keplr = window.keplr,
   chainId = "clairveil-local-1",

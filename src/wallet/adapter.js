@@ -1,3 +1,4 @@
+import { toBech32 } from "@cosmjs/encoding";
 import {
   buildRootSigningMessage,
   defaultAccountPrefix,
@@ -9,6 +10,7 @@ import {
 import {
   base64FromBytes,
   bytesFromBase64,
+  hash160,
   utf8Bytes
 } from "../core/browser-crypto.js";
 
@@ -125,13 +127,13 @@ export function createKeplrWalletAdapter({ keplr, chainId, address, accountPrefi
     },
 
     async signPrivacyRoot(_messageBytes, { signingMessage } = {}) {
-      if (accountPrefix.toLowerCase() === "maroo") {
-        throw new Error("Maroo privacy requires personal_sign through keplr.ethereum");
-      }
       if (!keplr.signArbitrary) {
         throw new Error("Keplr signArbitrary is required for Clairveil root signing");
       }
       const resolved = await key();
+      if (resolved.bech32Address !== toBech32(accountPrefix, hash160(resolved.pubKey))) {
+        throw new Error("Keplr Cosmos address must match the wallet public key. Use keplr.ethereum for EVM signing.");
+      }
       const signature = await keplr.signArbitrary(chainId, resolved.bech32Address, signingMessage);
       return bytesFromBase64(signature.signature, "Keplr arbitrary signature");
     },

@@ -63,12 +63,12 @@ Cosmos와 EVM profile은 아래 필드를 모두 가진다.
 | --- | --- |
 | `id` | 영문·숫자로 시작하는 1~128자의 ID. `A-Z`, `a-z`, `0-9`, `.`, `_`, `-`만 사용 |
 | `label`, `chainName` | 사용자에게 표시할 1~128자 문자열 |
-| `transport` / `wallet` | `cosmos` / `keplr`, `evm` / `metamask` 또는 `evm` / `keplr` 조합. 마루 EVM은 `accountPrefix: "maroo"`와 `shieldedPrefix: "clairs"`를 사용합니다. |
+| `transport` / `wallet` | `cosmos` / `keplr`, `evm` / `metamask` 또는 `evm` / `keplr` 조합. 루트 서명에 두 EVM 지갑은 `personal_sign`을, Cosmos의 Keplr는 `signArbitrary`를 사용한다. |
 | `chainId` | Clairveil protocol domain과 Cosmos sign doc에 사용하는 chain ID |
 | `rpc` | Clairveil chain의 Comet RPC base URL |
 | `rest` | 주 Clairveil REST base URL |
 | `restEndpoints` | 선택적 REST 후보 목록. 비어 있거나 중복될 수 없으며 실제 순서는 `rest`가 먼저다. |
-| `accountPrefix`, `shieldedPrefix` | account와 shielded address의 Bech32 prefix |
+| `accountPrefix`, `shieldedPrefix` | 대상 체인에 맞춰 두 Bech32 접두사를 모두 지정한다. `accountPrefix`를 바꾸면 루트 서명 원문이 달라진다. `shieldedPrefix`를 바꾸면 차폐 주소의 인코딩만 달라진다. |
 | `denom`, `displayDenom`, `coinDecimals` | minimal denom, 표시 denom과 decimals |
 | `proverUrl` | transfer, withdraw, One-Proof batch와 Cosmos deposit용 기본 HTTP prover base URL. Versioned prover route를 붙일 때 path prefix를 보존함 |
 | `depositProofUrl` | 선택적 exact DepositCircuit endpoint override. Cosmos는 canonical `createHttpDepositProofProviderV1` wire를 사용하고, 생략 시 `proverUrl`에 `/v1/prover/deposit`를 붙이며 EVM 동작은 유지함 |
