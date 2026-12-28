@@ -1777,11 +1777,8 @@ async function connectedAccounts(provider, method = "eth_accounts") {
   return accounts.map(account => normalizeEvmAddress(account));
 }
 
-async function assertRootAccount(provider, address, allowSecondary) {
-  const accounts = await connectedAccounts(provider);
-  if (allowSecondary ? !accounts.includes(address) : accounts[0] !== address) {
-    throw new Error("EVM account changed during root signing");
-  }
+function matchesRootAccount(accounts, address, allowSecondary) {
+  return allowSecondary ? accounts.includes(address) : accounts[0] === address;
 }
 
 async function requestRootSignature(provider, messageBytes, address, allowSecondary = false) {
@@ -1792,19 +1789,54 @@ async function requestRootSignature(provider, messageBytes, address, allowSecond
   if (typeof signature !== "string" || !/^0x[0-9a-fA-F]{130}$/.test(signature)) {
     throw new Error("EVM wallet personal_sign must return a 0x-prefixed hex signature of 65 bytes");
   }
-  await assertRootAccount(provider, address, allowSecondary);
+  if (!matchesRootAccount(await connectedAccounts(provider), address, allowSecondary)) {
+    throw new Error("EVM account changed during root signing");
+  }
   return bytesFromHex(signature);
+}
+
+// A provider may return an old account or chain snapshot after emitting a change.
+async function signProviderRoot({ provider, account, message, wallet, chainId }) {
+  let authorizing = account === undefined;
+  let grantedAccount;
+  let changed = false;
+  const invalidate = () => { changed = true; };
+  const accountsChanged = accounts => {
+    // eth_requestAccounts can announce its initial grant before resolving.
+    if (!authorizing || !Array.isArray(accounts) || typeof accounts[0] !== "string") return invalidate();
+    const selected = accounts[0].toLowerCase();
+    if (grantedAccount !== undefined && grantedAccount !== selected) invalidate();
+    grantedAccount = selected;
+  };
+  const listeners = typeof provider.on === "function" && typeof provider.removeListener === "function"
+    ? [["accountsChanged", accountsChanged], ["chainChanged", invalidate], ["disconnect", invalidate]] : [];
+  try {
+    for (const [event, listener] of listeners) provider.on(event, listener);
+    const accounts = await connectedAccounts(provider, authorizing ? "eth_requestAccounts" : "eth_accounts");
+    authorizing = false;
+    const address = account === undefined ? accounts[0] : normalizeEvmAddress(account);
+    const identity = marooRootIdentity(address);
+    const allowSecondary = account !== undefined && message !== undefined && !equalBytes(message, identity.message);
+    if (!matchesRootAccount(accounts, address, allowSecondary)) {
+      throw new Error("Selected EVM account does not match the requested account");
+    }
+    if (chainId) await assertWalletEvmChainId(wallet, chainId);
+    if (changed || (grantedAccount !== undefined && grantedAccount !== address)) {
+      throw new Error("EVM wallet changed before root signing");
+    }
+    const signature = await requestRootSignature(provider, message ?? identity.message, address, allowSecondary);
+    if (chainId) await assertWalletEvmChainId(wallet, chainId);
+    if (changed) throw new Error("EVM wallet changed during root signing");
+    return { identity, signature };
+  } finally {
+    for (const [event, listener] of listeners) provider.removeListener(event, listener);
+  }
 }
 
 /** Trusted wallet runtime only. The returned root signature confers spending authority. */
 export async function deriveMarooPrivacyMaterial({ provider, account } = {}) {
   if (typeof provider?.request !== "function") throw new Error("EIP-1193 provider is required");
-  const [evmAddress] = await connectedAccounts(provider, account === undefined ? "eth_requestAccounts" : "eth_accounts");
-  if (account !== undefined && normalizeEvmAddress(account) !== evmAddress) {
-    throw new Error("Selected EVM account does not match the requested account");
-  }
-  const { address, pubKeyHex, message } = marooRootIdentity(evmAddress);
-  const signature = await requestRootSignature(provider, message, evmAddress);
+  const { identity: { address, pubKeyHex }, signature } = await signProviderRoot({ provider, account });
   return derivePrivacyMaterial({ address, pubKeyHex, signatureBase64: base64FromBytes(signature), shieldedPrefix: "clairs" });
 }
 
@@ -1822,27 +1854,8 @@ export function createEip1193WalletAdapter({ provider, account } = {}) {
     async signPrivacyRoot(messageBytes, { expectedChainId } = {}) {
       const message = Uint8Array.from(messageBytes);
       const chainId = normalizedEvmQuantity(expectedChainId, "expectedChainId");
-      const address = await this.getAddress();
-      const isMaroo = equalBytes(message, marooRootIdentity(address).message);
-      const allowSecondary = account !== undefined && !isMaroo;
-      // An in-flight RPC can return the old snapshot after a wallet event.
-      const events = typeof provider.on === "function" && typeof provider.removeListener === "function"
-        ? ["accountsChanged", "chainChanged", "disconnect"] : [];
-      let changed = false;
-      const invalidate = () => { changed = true; };
-      try {
-        for (const event of events) provider.on(event, invalidate);
-        if (account !== undefined) await assertRootAccount(provider, address, allowSecondary);
-        if (chainId) await assertWalletEvmChainId(this, chainId);
-        if (changed) throw new Error("EVM wallet changed before root signing");
-        const signature = await requestRootSignature(provider, message, address, allowSecondary);
-        if (chainId) await assertWalletEvmChainId(this, chainId);
-        if (changed) throw new Error("EVM wallet changed during root signing");
-        const normalized = verifyEvmRootSignature(message, signature, address.slice(2));
-        return with0x(hexFromBytes(normalized));
-      } finally {
-        for (const event of events) provider.removeListener(event, invalidate);
-      }
+      const { identity, signature } = await signProviderRoot({ provider, account, message, wallet: this, chainId });
+      return with0x(hexFromBytes(verifyEvmRootSignature(message, signature, identity.pubKeyHex)));
     },
     async signTypedData(typedData) {
       const address = await this.getAddress();

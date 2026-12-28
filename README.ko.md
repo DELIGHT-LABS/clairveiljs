@@ -886,7 +886,20 @@ CLAIRVEIL_E2E_LOCAL=1 npm run test:e2e:local
 `privacy_scan`, nullifier batch status, audit/disclosure config, reserve
 invariant를 포함하는 Clairveil v0.3.1 query preflight를 수행합니다.
 
-Full flow에는 wallet module을 넘깁니다. Deposit은 기본 prover의 canonical route를 사용합니다. 선택적 override module은 `default`, `createDepositProof`, 또는 `depositProofProvider`를 export합니다. Cosmos callback에는 deep-frozen canonical v1 `{ version, payload }`만 전달되며 SDK가 만든 deposit material, memo, creator, denom, encrypted note, seed와 chain ID는 붙지 않습니다. Module은 canonical nested response 또는 `{ proof }`, `{ depositProof }`, `{ proofHex }`, `{ proof_hex }` 같은 proof bytes/hex를 반환할 수 있습니다.
+Full flow에는 wallet module을 넘깁니다. Deposit은 기본 prover의 canonical route를 사용합니다. 선택적 override module은 `default`, `createDepositProof`, 또는 `depositProofProvider`를 export합니다. Cosmos callback에는 deep-frozen canonical v1 `{ version, payload }`만 전달되며 SDK가 만든 deposit material, memo, creator, denom, encrypted note, seed와 chain ID는 붙지 않습니다.
+
+콜백은 요청에 포함된 커밋먼트를 그대로 넣어 아래 V1 형식으로 응답해야 합니다. SDK는 입금을 준비하기 전에 커밋먼트 일치 여부와 증명 형식을 검증합니다.
+
+```js
+return {
+  version: "v1",
+  proof: {
+    version: "v1",
+    note_commitment_hex: request.payload.note_commitment_hex,
+    proof_hex: proofHex
+  }
+};
+```
 
 Owner와 relayer wallet factory에는 frozen public deployment descriptor
 `{ chainId, rpc, rest, accountPrefix, shieldedPrefix, denom }`만 전달됩니다.

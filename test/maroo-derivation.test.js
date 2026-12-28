@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { EventEmitter } from "node:events";
 import { readFileSync } from "node:fs";
 import test from "node:test";
 import { secp256k1 } from "@noble/curves/secp256k1.js";
@@ -145,6 +146,45 @@ test("Maroo refuses a mismatched pinned account or a switch during approval", as
   assert.deepEqual(provider.methods, ["eth_accounts"]);
   await assert.rejects(sdk.deriveMarooPrivacyMaterial({ provider }), /account changed/i);
   assert.deepEqual(provider.methods.slice(1), ["eth_requestAccounts", "personal_sign", "eth_accounts"]);
+});
+
+test("Maroo ignores stale account snapshots after wallet events and releases its listeners", async () => {
+  for (const account of [undefined, first.evmAddress]) {
+    for (const event of ["accountsChanged", "chainChanged", "disconnect"]) {
+      const provider = new EventEmitter();
+      let prompts = 0;
+      provider.request = async ({ method }) => {
+        if (method === "personal_sign") {
+          prompts++;
+          return "0x" + personal(first).signatureHex;
+        }
+        if (prompts) provider.emit(event, event === "accountsChanged" ? [second.evmAddress] : "0x1");
+        return [first.evmAddress];
+      };
+      await assert.rejects(sdk.deriveMarooPrivacyMaterial({ provider, account }), /wallet changed/i);
+      assert.equal(prompts, 1);
+      assert.deepEqual(provider.eventNames(), []);
+    }
+  }
+});
+
+test("Maroo checks wallet changes before signing and accepts the initial account grant", async () => {
+  const provider = new EventEmitter();
+  let prompts = 0;
+  provider.request = async ({ method }) => {
+    if (method === "personal_sign") {
+      prompts++;
+      return "0x" + personal(first).signatureHex;
+    }
+    if (!prompts) provider.emit("accountsChanged", [method === "eth_requestAccounts" ? first.evmAddress : second.evmAddress]);
+    return [first.evmAddress];
+  };
+  await assert.rejects(sdk.deriveMarooPrivacyMaterial({ provider, account: first.evmAddress }), /wallet changed/i);
+  assert.equal(prompts, 0);
+  const result = await sdk.deriveMarooPrivacyMaterial({ provider });
+  assert.equal(result.shieldedAddress, personal(first).shieldedAddress);
+  assert.equal(prompts, 1);
+  assert.deepEqual(provider.eventNames(), []);
 });
 
 test("Maroo never retries a rejected personal_sign prompt", async () => {

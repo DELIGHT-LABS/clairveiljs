@@ -580,10 +580,20 @@ The optional deposit-proof override module must export `default`,
 `createDepositProof`, or `depositProofProvider`. For Cosmos it receives exactly
 the deep-frozen canonical v1 `{ version, payload }` request; SDK-built deposit
 material, memo, creator, denom, encrypted note, seed, and chain ID are not
-attached to the callback input. It may return the canonical nested response or
-proof bytes/hex such as `{ proof }`, `{ depositProof }`, `{ proofHex }`, or
-`{ proof_hex }`. The SDK binds local results to the request commitment and still
-enforces canonical framing.
+attached to the callback input. Return the canonical V1 response with the
+commitment from the same request. The SDK validates the commitment and proof
+framing before preparing the deposit.
+
+```js
+return {
+  version: "v1",
+  proof: {
+    version: "v1",
+    note_commitment_hex: request.payload.note_commitment_hex,
+    proof_hex: proofHex
+  }
+};
+```
 
 ```js
 // /absolute/path/to/deposit-proof-provider.mjs
