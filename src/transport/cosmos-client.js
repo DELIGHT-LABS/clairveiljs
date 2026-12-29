@@ -20,7 +20,6 @@ import {
   defaultAccountPrefix,
   deriveDisclosureKeys,
   derivePrivacyMaterial,
-  deriveShieldedAddress,
   deriveSpendKeys,
   deriveViewKeys,
   FIELD_MODULUS,
@@ -1921,8 +1920,9 @@ async function resolveWalletMaterial(client, material, wallet) {
   if (!material) return client.deriveWalletPrivacyMaterial(wallet);
   // Supplied material bypasses the wallet adapter. Check the signed identity
   // before using its root, including when restoring a cached EVM wallet.
-  const { address, pubKeyHex, signingMessage } = material;
-  if (isEvmRootKey(pubKeyHex) || signingMessage) {
+  const { address, pubKeyHex, signingMessage, signatureBase64, rootSeed, shieldedAddress } = material;
+  const evm = isEvmRootKey(pubKeyHex);
+  if (evm || signingMessage) {
     if (!address || !pubKeyHex) {
       throw new Error("Wallet and note store operations require an address and signing key");
     }
@@ -1930,7 +1930,21 @@ async function resolveWalletMaterial(client, material, wallet) {
       throw new Error("Privacy material does not match the wallet signing message");
     }
   }
-  return material;
+  if (!evm) return material;
+  const { accountPrefix, shieldedPrefix } = client;
+  if (signatureBase64 !== undefined) {
+    const signed = derivePrivacyMaterial({ address, pubKeyHex, signatureBase64, accountPrefix, shieldedPrefix });
+    if (signed.rootSeedHex !== hexFromBytes(rootSeed) || signed.shieldedAddress !== shieldedAddress) {
+      throw new Error("EVM rootSeed and shielded address must match the wallet signature");
+    }
+    return signed;
+  }
+  // A cache may omit the signature. Snapshot the checked root before awaiting.
+  const identity = createPrivacyIdentity({ rootSeed, shieldedPrefix });
+  if (identity.publicIdentity.shieldedAddress !== shieldedAddress) {
+    throw new Error("EVM shielded address does not match rootSeed");
+  }
+  return { ...material, rootSeed: identity.rootSeed, disclosurePubKeyHex: identity.publicIdentity.disclosurePubKeyHex };
 }
 
 async function resolvePreparationContext(client, { privacyIdentity, chainActor, material, wallet, executionBuilder, scanOnly = false }) {
@@ -2518,7 +2532,10 @@ async function markSigningReservationRejected(context, error) {
 function deriveDisclosureMaterial(client, signer) {
   const pubKeyHex = signer.pubKeyHex ?? signer.pub_key_hex;
   const skipSignerCheck = signer.skipSignerPubKeyCheck ?? signer.skip_signer_pubkey_check;
-  if (!skipSignerCheck) assertSignerPubKey(signer.address, pubKeyHex, client.bech32Prefix);
+  // derivePrivacyMaterial verifies the EVM address and personal_sign signature.
+  if (!isEvmRootKey(pubKeyHex) && !skipSignerCheck) {
+    assertSignerPubKey(signer.address, pubKeyHex, client.bech32Prefix);
+  }
   return derivePrivacyMaterial({
     address: signer.address,
     pubKeyHex,
@@ -3995,12 +4012,7 @@ export class ClairveilJS {
     const context = await resolvePreparationContext(this, { privacyIdentity, chainActor, material, wallet, scanOnly: true });
     if (noteStore && (context.bindShieldedStore || walletScanOptions.after == null)) {
       const cached = await noteStore.load();
-      if (context.bindShieldedStore) {
-        if (deriveShieldedAddress(context.identity.rootSeed, { shieldedPrefix: this.shieldedPrefix }) !== context.ownerId) {
-          throw new Error("The note store requires the shielded address derived from this root");
-        }
-        assertShieldedNoteStore(cached, context);
-      }
+      if (context.bindShieldedStore) assertShieldedNoteStore(cached, context);
       if (walletScanOptions.after == null && cached.scanCursor?.source === "privacy_scan") {
         const next = nextPrivacyScanOptions(cached.scanCursor, walletScanOptions);
         walletScanOptions.after = next.after;

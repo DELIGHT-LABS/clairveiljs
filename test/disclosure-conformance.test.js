@@ -1,5 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { signedEvmIdentity } from "./helpers/evm-root.js";
 import {
   decodeAuditDisclosureFromEvent,
   decodeAuditDisclosureFromScanOutput,
@@ -13,14 +14,17 @@ import {
 } from "clairveiljs/disclosure";
 import {
   computeAssetIdV1,
+  computeTransferUserDisclosureDigestV2,
   encryptedEnvelopeKindV1,
   encryptDisclosureV1,
+  fieldHexV1,
   marshalDisclosurePlaintextV1
 } from "clairveiljs/protocol-v1";
 import { bytesFromHex } from "clairveiljs/browser-crypto";
 import { validatePrivacyScanPageV2 } from "clairveiljs/scan";
 import {
   asymEncrypt,
+  derivePrivacyMaterial,
   derivePubKeyFromScalar,
   packPointHex
 } from "clairveiljs/core";
@@ -442,6 +446,44 @@ test("direct transfer typed-scan disclosure decoders verify user, audit, and sel
     /disclosure output aliases conflict/
   );
 });
+
+for (const accountPrefix of ["clair", "demo"]) {
+  test(`native EVM disclosure verifies the signer on ${accountPrefix} without a Cosmos public key`, async () => {
+    const client = createClairveilClient({
+      rest: "http://127.0.0.1:1317",
+      rpc: "http://127.0.0.1:26657",
+      chainId: "evm-test",
+      accountPrefix,
+      shieldedPrefix: "clairs"
+    });
+    const signed = signedEvmIdentity(accountPrefix);
+    const recipient = derivePrivacyMaterial(signed);
+    const user = fixedDisclosure({ plane: 1, policy: 1, disclosedFieldBitmap: 1 });
+    const digest = fieldHexV1(computeTransferUserDisclosureDigestV2(user));
+    const payload = encryptDisclosureV1(user, recipient.disclosurePubKey, encryptedEnvelopeKindV1.userDisclosure);
+    client.findPrivacyEventByTxHash = async txHash => transferDisclosureEvent({
+      user_disclosure_target_pubkey_hex: recipient.disclosurePubKeyHex,
+      user_disclosure_digest_hex: digest,
+      user_disclosure_payload_hex: Buffer.from(payload).toString("hex")
+    }, txHash);
+
+    const input = { ...signed, txHash: "ab".repeat(32) };
+    const report = await client.decodeUserDisclosure(input);
+    assert.equal(report.verified, true);
+    assert.equal(report.amount, "7");
+    assert.equal(report.digest_hex, digest);
+    const viaAliases = await client.decodeUserDisclosure({
+      tx_hash: input.txHash, address: signed.address, pub_key_hex: "0x" + signed.pubKeyHex.toUpperCase(),
+      signature_base64: signed.signatureBase64
+    });
+    assert.equal(viaAliases.verified, true);
+    assert.equal(viaAliases.digest_hex, digest);
+    await assert.rejects(client.decodeUserDisclosure({ ...input, pubKeyHex: "11".repeat(20) }), /matching Bech32 address/);
+    await assert.rejects(client.decodeUserDisclosure({
+      ...input, signatureBase64: signedEvmIdentity("foreign").signatureBase64
+    }), /signer does not match/);
+  });
+}
 
 test("Cosmos client decodes self-view disclosure through the high-level API", fixtureTestOptions, async () => {
   const examples = readFixture("privacy_prover_example_bundle.json");

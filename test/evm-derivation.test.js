@@ -209,7 +209,7 @@ test("native EVM clients reject a different chain's valid EVM root, including di
   const identity = signedEvmIdentity("clair");
   assert.throws(() => client.derivePrivacyAccount(identity), /account prefix/);
   await assert.rejects(client.decodeUserDisclosure({
-    ...identity, output: { userDisclosureMode: 2 }, skipSignerPubKeyCheck: true
+    ...identity, output: { userDisclosureMode: 2 }
   }), /account prefix/);
   const other = sdk.createClairveilClient({ ...clientOptions, accountPrefix: "clair", shieldedPrefix: "clairs" });
   assert.throws(() => other.derivePrivacyAccount(signedEvmIdentity(prefixes.accountPrefix)), /account prefix/);
@@ -225,6 +225,56 @@ test("an EVM client cannot build a foreign signing request or reuse foreign wall
   await assert.rejects(client.prepareDeposit({ material, amount: "1uclair" }), /account prefix/);
   await assert.rejects(client.prepareRelayWithdraw({ material, chainNowUnix: 100 }), /account prefix/);
   assert.throws(() => browser.buildRootSigningMessage(foreign.address, foreign.pubKeyHex), /account prefix/);
+});
+
+test("EVM rejects mixed wallet roots before deposit preparation or a scan without a note store", async () => {
+  const client = sdk.createClairveilClient(clientOptions);
+  const [a, b] = [first, second].map(vector => sdk.derivePrivacyMaterial({
+    address: vector.address,
+    pubKeyHex: personal(vector).pubKeyHex,
+    signatureBase64: bytes(personal(vector).signatureHex).toString("base64")
+  }));
+  client.buildDepositMessage = () => assert.fail("unexpected deposit with another wallet's root");
+  client.scanNotes = () => assert.fail("unexpected scan with another wallet's root");
+  await assert.rejects(client.prepareDeposit({
+    material: { ...a, rootSeed: b.rootSeed }, amount: "1uclair"
+  }), /EVM.*rootSeed/);
+  await assert.rejects(client.scanWalletNotes({
+    material: { ...a, shieldedAddress: b.shieldedAddress }
+  }), /EVM.*shielded address/);
+  await assert.rejects(client.prepareRelayWithdraw({
+    material: { ...a, rootSeed: b.rootSeed, rootSeedHex: b.rootSeedHex, shieldedAddress: b.shieldedAddress },
+    chainNowUnix: 100
+  }), /EVM.*signature/);
+  await assert.rejects(client.scanWalletNotes({
+    material: { ...a, signatureBase64: b.signatureBase64 }
+  }), /signer does not match/);
+  await assert.rejects(client.scanWalletNotes({
+    material: { ...a, signatureBase64: undefined, shieldedAddress: b.shieldedAddress }
+  }), /EVM.*shielded address/);
+});
+
+test("EVM validates and snapshots the supplied root even when the signature was not retained", async () => {
+  const options = { accountPrefix: "demo", shieldedPrefix: "priv" };
+  const client = sdk.createClairveilClient({ ...clientOptions, ...options });
+  const material = sdk.derivePrivacyMaterial({ ...signedEvmIdentity(options.accountPrefix), ...options });
+  await assert.rejects(client.prepareDeposit({
+    material: { ...material, rootSeed: new Uint8Array(32) }, amount: "1uclair"
+  }), /EVM.*rootSeed/);
+  client.scanNotes = async ({ rootSeed }) => {
+    assert.ok(sdk.hexFromBytes(rootSeed) === material.rootSeedHex);
+    return { foundNotes: [] };
+  };
+  const raw = Buffer.from(material.signatureBase64, "base64");
+  raw[64] -= 27;
+  for (const signatureBase64 of [raw.toString("base64"), undefined]) {
+    const supplied = { ...material, signatureBase64, rootSeed: material.rootSeed.slice() };
+    const scan = client.scanWalletNotes({ material: supplied });
+    supplied.rootSeed.fill(0);
+    const { privacyAccount } = await scan;
+    assert.equal(privacyAccount.shielded_address, material.shieldedAddress);
+    assert.equal(privacyAccount.root_signature_hash, material.rootSignatureHash);
+  }
 });
 
 test("native EVM clients check a wallet's chain before requesting any signature", async () => {

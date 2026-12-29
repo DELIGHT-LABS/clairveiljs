@@ -2947,10 +2947,8 @@ export class ClairveilBrowserClient {
     addIfPresent(request, "disclosureScalarHex", body.disclosureScalarHex ?? body.disclosure_scalar_hex);
     addIfPresent(request, "disclosurePubKeyHex", body.disclosurePubKeyHex ?? body.disclosure_pubkey_hex);
     if (body.address && (body.pubKeyHex || body.pub_key_hex) && (body.signatureBase64 || body.signature_base64)) {
-      const walletType = this.privacyWalletType(body);
-      Object.assign(request, walletType === "evm"
-        ? { ...body, skipSignerPubKeyCheck: true }
-        : body);
+      this.privacyWalletType(body);
+      Object.assign(request, body);
     }
     return this.cosmos.decodeUserDisclosure(request);
   }
@@ -2972,10 +2970,8 @@ export class ClairveilBrowserClient {
     addIfPresent(request, "disclosureScalar", body.disclosureScalar ?? body.disclosure_scalar);
     addIfPresent(request, "disclosureScalarHex", body.disclosureScalarHex ?? body.disclosure_scalar_hex);
     if (body.address && (body.pubKeyHex || body.pub_key_hex) && (body.signatureBase64 || body.signature_base64)) {
-      const walletType = this.privacyWalletType(body);
-      Object.assign(request, walletType === "evm"
-        ? { ...body, skipSignerPubKeyCheck: true }
-        : body);
+      this.privacyWalletType(body);
+      Object.assign(request, body);
     }
     return this.cosmos.decodeSelfViewDisclosure(request);
   }
@@ -3001,8 +2997,7 @@ export class ClairveilBrowserClient {
   async decodeBatchUserDisclosure(body = {}) {
     const request = { ...body };
     if (body.address && (body.pubKeyHex || body.pub_key_hex) && (body.signatureBase64 || body.signature_base64)) {
-      const walletType = this.privacyWalletType(body);
-      if (walletType === "evm") request.skipSignerPubKeyCheck = true;
+      this.privacyWalletType(body);
     }
     return this.cosmos.decodeBatchUserDisclosure(request);
   }
@@ -3010,8 +3005,7 @@ export class ClairveilBrowserClient {
   async decodeBatchSelfViewDisclosure(body = {}) {
     const request = { ...body };
     if (body.address && (body.pubKeyHex || body.pub_key_hex) && (body.signatureBase64 || body.signature_base64)) {
-      const walletType = this.privacyWalletType(body);
-      if (walletType === "evm") request.skipSignerPubKeyCheck = true;
+      this.privacyWalletType(body);
     }
     return this.cosmos.decodeBatchSelfViewDisclosure(request);
   }
