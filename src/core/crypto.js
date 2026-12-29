@@ -1,7 +1,10 @@
 import { fromBech32, toBech32 } from "@cosmjs/encoding";
 import sha3 from "js-sha3";
+import { isEvmRootKey, matchesEvmPublicKey, verifyEvmRootSignature } from "./evm-root.js";
 import {
   aesGcmDecrypt,
+  base64FromBytes,
+  bytes,
   bytesFromBase64,
   bytesFromHex as rawBytesFromHex,
   hexFromBytes as rawHexFromBytes,
@@ -356,24 +359,54 @@ export function derivePubKeyFromScalar(scalar) {
   return scalarMultiply(CURVE_BASE, scalar);
 }
 
-export function buildRootSigningMessage(address, pubKeyHex) {
+export function buildRootSigningMessage(address, pubKeyHex, { accountPrefix } = {}) {
+  const key = normalizeHex(pubKeyHex, "pubKeyHex");
+  if (accountPrefix != null) {
+    const expected = normalizeBech32Prefix(accountPrefix, "account prefix");
+    if (typeof address !== "string" || !address.startsWith(`${expected}1`)) {
+      throw new Error(`Privacy root account prefix mismatch: expected ${expected}`);
+    }
+  }
+  if (isEvmRootKey(key)) {
+    const prefix = normalizeBech32Prefix(String(address).split("1", 1)[0], "account prefix");
+    if (address !== toBech32(prefix, bytesFromHex(key))) {
+      throw new Error("personal_sign requires the matching Bech32 address and 20-byte EVM account");
+    }
+  } else if (key.length === 66 || key.length === 130) {
+    let account;
+    try {
+      account = fromBech32(address).data;
+    } catch {
+      // Generic wallet adapters may also sign for non-Bech32 identifiers.
+    }
+    if (account && matchesEvmPublicKey(key, account)) {
+      throw new Error("EVM personal_sign requires the 20-byte account in the pubkey field");
+    }
+  }
   return [
     rootSigningDomain,
     `address:${address}`,
-    `pubkey:${normalizeHex(pubKeyHex, "pubKeyHex")}`
+    `pubkey:${key}`
   ].join("\n");
 }
 
-export function computeRootSeed(address, pubKeyBytes, signatureBytes) {
+function deriveSignedRoot(address, pubKeyBytes, signatureBytes, prefixes) {
   const pubKeyHex = hexFromBytes(pubKeyBytes);
-  const signatureHex = hexFromBytes(signatureBytes);
+  const signingMessage = buildRootSigningMessage(address, pubKeyHex, prefixes);
+  const signature = isEvmRootKey(pubKeyHex)
+    ? verifyEvmRootSignature(utf8Bytes(signingMessage), signatureBytes, pubKeyHex)
+    : signatureBytes;
   const material = [
     `${rootSigningDomain}/root`,
     `address:${address}`,
     `pubkey:${pubKeyHex}`,
-    `signature:${signatureHex}`
+    `signature:${hexFromBytes(signature)}`
   ].join("\n");
-  return sha256(material);
+  return { rootSeed: sha256(material), pubKeyHex, signingMessage, signature };
+}
+
+export function computeRootSeed(address, pubKeyBytes, signatureBytes) {
+  return deriveSignedRoot(address, pubKeyBytes, bytes(signatureBytes)).rootSeed;
 }
 
 export function deriveDomainSeed(rootSeed, domain) {
@@ -490,25 +523,26 @@ export function deriveShieldedAddress(rootSeed, options = {}) {
   return encodeShieldedAddress(spend.pubKey, view.pubKey, options);
 }
 
-export function derivePrivacyMaterial({ address, pubKeyHex, signatureBase64, shieldedPrefix } = {}) {
+export function derivePrivacyMaterial({ address, pubKeyHex, signatureBase64, accountPrefix, shieldedPrefix } = {}) {
   const pubKeyBytes = bytesFromHex(pubKeyHex, "pubKeyHex");
   const signatureBytes = bytesFromBase64(signatureBase64, "signatureBase64");
   if (signatureBytes.length === 0) {
     throw new Error("signatureBase64 must decode to bytes");
   }
-  const normalizedPubKeyHex = hexFromBytes(pubKeyBytes);
-  const signingMessage = buildRootSigningMessage(address, normalizedPubKeyHex);
-  const rootSeed = computeRootSeed(address, pubKeyBytes, signatureBytes);
+  const { rootSeed, pubKeyHex: normalizedPubKeyHex, signingMessage, signature } =
+    deriveSignedRoot(address, pubKeyBytes, signatureBytes, { accountPrefix });
   const disclosure = deriveDisclosureKeys(rootSeed);
   return {
     address,
     pubKeyHex: normalizedPubKeyHex,
-    signatureBase64,
+    signatureBase64: base64FromBytes(signature),
     signingMessage,
     rootSeed,
     rootSeedHex: hexFromBytes(rootSeed),
-    rootSignatureHash: sha256Hex(signatureBytes),
-    shieldedAddress: deriveShieldedAddress(rootSeed, { shieldedPrefix }),
+    rootSignatureHash: sha256Hex(signature),
+    shieldedAddress: deriveShieldedAddress(rootSeed, {
+      shieldedPrefix: shieldedPrefix ?? (accountPrefix == null ? defaultShieldedPrefix : `${normalizeBech32Prefix(accountPrefix)}s`)
+    }),
     disclosureScalar: disclosure.scalar,
     disclosureScalarHex: disclosure.scalarHex,
     disclosurePubKey: disclosure.pubKey,

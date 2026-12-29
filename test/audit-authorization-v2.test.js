@@ -414,13 +414,13 @@ test("Core-sized Cosmos addresses use a finite explicit Bech32 length bound", as
 });
 
 
-test("audit addresses use the pinned host prefix for Cosmos and Maroo EVM", async () => {
-  const core = await snapshot(), maroo = await snapshot(1, "maroo");
+test("audit addresses use the host prefix pinned by each snapshot", async () => {
+  const core = await snapshot(), alternate = await snapshot(1, "testevm");
   for (const row of vectors.cases.filter(row => row.kind <= 3)) {
-    const message = data(row), mapped = { ...message, creator: toBech32("maroo", fromBech32(message.creator).data) };
-    if (message.recipient) mapped.recipient = toBech32("maroo", fromBech32(message.recipient).data);
-    assert.deepEqual(buildAuditPublicInputsV2({kind:row.kind,snapshot:maroo,message:mapped}), buildAuditPublicInputsV2({kind:row.kind,snapshot:core,message}));
+    const message = data(row), mapped = { ...message, creator: toBech32(alternate.accountPrefix, fromBech32(message.creator).data) };
+    if (message.recipient) mapped.recipient = toBech32(alternate.accountPrefix, fromBech32(message.recipient).data);
+    assert.deepEqual(buildAuditPublicInputsV2({kind:row.kind,snapshot:alternate,message:mapped}), buildAuditPublicInputsV2({kind:row.kind,snapshot:core,message}));
     assert.throws(()=>buildAuditPublicInputsV2({kind:row.kind,snapshot:core,message:mapped}), /address/);
-    assert.throws(()=>buildAuditPublicInputsV2({kind:row.kind,snapshot:maroo,message}), /address/);
+    assert.throws(()=>buildAuditPublicInputsV2({kind:row.kind,snapshot:alternate,message}), /address/);
   }
 });

@@ -8,7 +8,6 @@ import {
   createHttpDepositProofProviderV1,
   createHttpProverAdapter,
   createStaticProverAdapter,
-  normalizeDepositProofProviderResultV1,
   validateDepositProofBytesV1,
   validateDepositProofResponseV1
 } from "clairveiljs/prover";
@@ -1474,8 +1473,7 @@ test("pinned v1 deposit provider uses an exact endpoint with the canonical neste
       proof_hex: proofHex
     }
   });
-  assert.equal(result.proof_hex, proofHex);
-  assert.equal(result.note_commitment_hex, request.payload.note_commitment_hex);
+  assert.deepEqual(Reflect.ownKeys(result), ["version", "proof"]);
 
   const mismatchedCommitment = createHttpDepositProofProviderV1({
     url: "https://deposit.example/prove",
@@ -1559,24 +1557,14 @@ test("deposit proof validation enforces full canonical gnark framing", () => {
   assert.equal(validateDepositProofBytesV1(proofHex).length, 164);
   assert.equal(validateDepositProofBytesV1(canonicalGeneratorGroth16ProofHex).length, 164);
   assert.deepEqual(validateDepositProofResponseV1(request, response), response);
-  assert.deepEqual(normalizeDepositProofProviderResultV1(request, {
-    version: "v1",
-    note_commitment_hex: request.payload.note_commitment_hex,
-    proof_hex: proofHex
-  }), response);
-  for (const [field, value] of [
-    ["proof", proofHex],
-    ["depositProof", Uint8Array.from(Buffer.from(proofHex, "hex"))],
-    ["deposit_proof", proofHex],
-    ["proofHex", proofHex],
-    ["proof_hex", proofHex]
-  ]) {
-    assert.deepEqual(
-      normalizeDepositProofProviderResultV1(request, { [field]: value }),
-      response,
-      `local provider alias ${field}`
-    );
-  }
+  assert.throws(
+    () => validateDepositProofResponseV1(request, response.proof),
+    /unknown JSON field/
+  );
+  assert.throws(
+    () => validateDepositProofResponseV1(request, { version: "v1", proof: proofHex }),
+    /must be a JSON object/
+  );
 
   const badInfinity = Uint8Array.from(Buffer.from(proofHex, "hex"));
   badInfinity[1] = 1;

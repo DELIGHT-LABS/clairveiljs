@@ -2,7 +2,7 @@
 
 ClairveilJS is a JavaScript SDK for using Clairveil privacy features in browser and Node.js environments.
 
-The `v0.6.1` Git source tag supports Core v0.6.1 and includes uint128/fixed-v2 preparation, native witnesses for deposit/transfer/withdraw, V2 HTTP proving and pinned local verification, direct Maroo V2 ABI encoding, reserve accounting and V2 scan/cache APIs. See [V2 proving and local verification](./docs/api-mapping.md#v2-proving-and-local-verification) for the host-owned browser/native installation and ordinary-wallet handoff contracts. Native witness/proof tests do not imply live chain submission.
+The `v0.6.1` Git source tag supports Core v0.6.1 and includes uint128/fixed-v2 preparation, native witnesses for deposit/transfer/withdraw, V2 HTTP proving and pinned local verification, direct EVM V2 ABI encoding, reserve accounting and V2 scan/cache APIs. See [V2 proving and local verification](./docs/api-mapping.md#v2-proving-and-local-verification) for the host-owned browser/native installation and ordinary-wallet handoff contracts. Native witness/proof tests do not imply live chain submission.
 
 For the v0.6.1 candidate, DApps use `clairveiljs/dapp` with explicit `protocol: "audit-field-v2"`; see `examples/custody-v2-flow.js`. Trusted wallets use `clairveiljs/wallet-kernel-v2` (`prepareAuditTransactionV2`), the V2 transaction builders, and `clairveiljs/disclosure-v2` for user/self-view typed disclosure. Existing root/Cosmos/browser-wallet preparation APIs remain V1 compatibility surfaces, not automatic V2 selectors. The candidate is consumed by its exact source/package integrity; registry `0.3.1` does not contain these unreleased additions.
 
@@ -138,6 +138,26 @@ src/
 Public consumers should import through the package export map (`clairveiljs`, `clairveiljs/core`, `clairveiljs/cosmos`, `clairveiljs/cosmos-client`, `clairveiljs/evm`, `clairveiljs/browser-dapp`, `clairveiljs/reservation`, `clairveiljs/generated/...`) instead of reaching into files directly. The export map preserves semantic entrypoints even when an entrypoint shares an internal implementation; for example, `clairveiljs/browser-dapp` points at the browser wallet client surface.
 
 Minimal SDK usage examples live in [`examples/`](https://github.com/DELIGHT-LABS/clairveiljs/tree/main/examples). Start with [`examples/minimal-keplr-flow.js`](https://github.com/DELIGHT-LABS/clairveiljs/blob/main/examples/minimal-keplr-flow.js) for Keplr/Cosmos and [`examples/minimal-metamask-flow.js`](https://github.com/DELIGHT-LABS/clairveiljs/blob/main/examples/minimal-metamask-flow.js) for MetaMask/EVM. Both examples derive wallet privacy material, prepare a deposit, scan notes, prepare a transfer, and broadcast through the SDK surface. Keplr/Cosmos uses the canonical deposit route on `proverUrl` by default; `depositProofProvider` is an optional local/WASM override.
+
+### Derive a shielded address with an EVM wallet
+
+Inside a trusted wallet, pass the user's selected EIP-1193 provider, such as a MetaMask provider discovered via EIP-6963 or `window.keplr.ethereum`. Keep the root signature, seed and private keys inside the wallet. A custody DApp requests the public address from custody.
+
+```js
+import { deriveEvmPrivacyMaterial } from "clairveiljs/evm";
+
+const { shieldedAddress } = await deriveEvmPrivacyMaterial({
+  provider,
+  accountPrefix: "clair",
+  shieldedPrefix: "clairs"
+});
+```
+
+Use your chain's Bech32 prefixes. The helper defaults to `clair` for `accountPrefix` and appends `s` to that prefix for `shieldedPrefix`. Set both explicitly if your chain uses a different convention. The MetaMask and Keplr EVM examples use `clair` and `clairs` by default. Pass `account` to pin an already connected EOA. The helper checks the selected account before and after approval.
+
+Both EVM wallets use `personal_sign` on the UTF-8 message `clairveil-root-v1\naddress:<address>\npubkey:<pubKeyHex>` with LF separators and no trailing newline. Both fields encode the same 20-byte EVM account. `address` uses Bech32 with `accountPrefix`, and `pubKeyHex` uses 40 lowercase hex digits without `0x`. The SDK verifies the signer and normalizes `v` from `0/1` or `27/28` to `27/28` before deriving the root seed from the 65-byte `r || s || v` signature. The [shared derivation vectors](./test/fixtures/evm-derivation-v1.json) cover both recovery bits.
+
+For the browser client, pass the result of `await client.signEvmPrivacyRoot({ provider, account })` to `client.derivePrivacyAccount(signed)`. The result includes `walletType: "evm"` even without a profile. Use a separate note store per shielded address. Keplr uses `signArbitrary` for Cosmos profiles.
 
 ## Experimental One-Proof BatchTransfer V1
 
@@ -552,8 +572,8 @@ export default async function createWallet(config) {
     async getPubKeyHex() {
       return "...";
     },
-    async signPrivacyRootBase64(messageBytes, context) {
-      return "...";
+    async signPrivacyRoot(messageBytes, context) {
+      return wallet.signBytes(messageBytes, context); // Uint8Array or 0x-prefixed hex
     },
     async signDirect(signDoc, context) {
       return { signed, signature };
@@ -566,10 +586,20 @@ The optional deposit-proof override module must export `default`,
 `createDepositProof`, or `depositProofProvider`. For Cosmos it receives exactly
 the deep-frozen canonical v1 `{ version, payload }` request; SDK-built deposit
 material, memo, creator, denom, encrypted note, seed, and chain ID are not
-attached to the callback input. It may return the canonical nested response or
-proof bytes/hex such as `{ proof }`, `{ depositProof }`, `{ proofHex }`, or
-`{ proof_hex }`. The SDK binds local results to the request commitment and still
-enforces canonical framing.
+attached to the callback input. Return the canonical V1 response with the
+commitment from the same request. The SDK validates the commitment and proof
+framing before preparing the deposit.
+
+```js
+return {
+  version: "v1",
+  proof: {
+    version: "v1",
+    note_commitment_hex: request.payload.note_commitment_hex,
+    proof_hex: proofHex
+  }
+};
+```
 
 ```js
 // /absolute/path/to/deposit-proof-provider.mjs
@@ -647,7 +677,7 @@ prepared transaction.
 Browser-DApp `profile` is validated fail-closed against the Web client profile
 contract at construction. Supply the required common fields (`id`, `label`,
 `chainName`, wallet metadata, endpoints, denom/display metadata) and the
-transport-specific fields; EVM profiles require MetaMask plus `evmRpc`,
+transport-specific fields. EVM profiles require MetaMask or Keplr EVM plus `evmRpc`,
 `evmChainId`, `evmChainName`, precompile address, and both gas limits. Submit
 the resulting EVM transaction with `sendEvmTransaction({ wallet,
 transaction, ...reservationOptions })`, rather than calling the injected
@@ -762,11 +792,11 @@ import {
 } from "clairveiljs/evm";
 
 const wallet = createEip1193WalletAdapter({
-  provider: window.ethereum
+  provider
 });
 
 const evmClairveil = createClairveilEvmClient({
-  provider: window.ethereum,
+  provider,
   contractAddress: targetChainPrivacyContractAddress,
   chainId: "evm-privacy-local-1",
   accountPrefix: "clair",
@@ -834,7 +864,7 @@ evmAuthorizationProfile: {
 
 ```js
 const evmClairveil = createClairveilEvmClient({
-  provider: window.ethereum,
+  provider,
   contractAddress: targetChainPrivacyContractAddress,
   chainId: "evm-privacy-local-1",
   accountPrefix: "clair",
@@ -903,7 +933,7 @@ const wallet = createOfflineSignerWalletAdapter({
 
 - transparent `clair1...` address
 - transparent account pubkey bytes (`Keplr` normally provides a compressed secp256k1 pubkey)
-- a function that signs the Clairveil root message bytes
+- a `signPrivacyRoot` function that signs the Clairveil root message bytes and returns a `Uint8Array` or `0x`-prefixed hex string
 
 ```js
 const material = await clairveil.deriveWalletPrivacyMaterial(wallet);
@@ -976,7 +1006,7 @@ const nextScan = await clairveil.scanWalletNotes({
 });
 ```
 
-High-level wallet and spend scans use only Clairveil's typed `privacy_scan` (`privacy-scan-v2`). The SDK persists and resumes the complete `(height, globalSequence, outputIndex)` cursor, requests unfiltered summaries so zero-output withdrawals can advance it safely, and fails closed when the endpoint is unavailable or a typed page is malformed. Low-level `scanNotes({ scanSource: "scan_events" })` and `fetchScanEvents(...)` remain diagnostic/compatibility APIs, but their results are never committed as a wallet balance cursor.
+High-level wallet and spend scans use only Clairveil's typed `privacy_scan` (`privacy-scan-v2`). The SDK persists and resumes the complete `(height, globalSequence, outputIndex)` cursor, requests unfiltered summaries so zero-output withdrawals can advance it safely, and fails closed when the endpoint is unavailable or a typed page is malformed. Low-level diagnostics can explicitly request `scan_events` or `privacy_events`. Requests never switch sources on failure. With no typed cursor or explicit starting position, wallet scans restart at height zero.
 
 For a one-proof transfer or withdraw, fetch all input paths from one verified root/height snapshot rather than mixing individual `merkle_path` responses:
 

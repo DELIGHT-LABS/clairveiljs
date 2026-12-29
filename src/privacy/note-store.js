@@ -334,10 +334,15 @@ export class MemoryNoteStore {
 
   async mergeScanResult(scanResult, {
     owner = this.state.owner,
+    expectedOwner,
     rollbackToHeight,
     rollback_to_height
   } = {}) {
     const current = await this.load();
+    // Two scans can both start against the same unbound, empty store.
+    if (expectedOwner !== undefined && (current.owner !== expectedOwner || this.state.owner !== expectedOwner)) {
+      throw new Error("The note store owner changed during the scan");
+    }
     const rollbackValue =
       rollbackToHeight ??
       rollback_to_height ??

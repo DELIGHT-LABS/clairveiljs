@@ -100,7 +100,6 @@ for (const kind of ["keplr", "offline"]) {
       assert.equal(calls.filter(call => call.method === "enable").length, 1);
     }
     assert.equal(adapter.signPrivacyRoot, undefined);
-    assert.equal(adapter.signPrivacyRootBase64, undefined);
   });
 
   test(`${kind} rejects stale actor, changed key and wrong document network before signing`, async () => {

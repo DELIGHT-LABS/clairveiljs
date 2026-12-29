@@ -25,7 +25,7 @@ export function verifyAuditRelease(args = [], env = process.env) {
     const report = JSON.parse(readFileSync(reportPath, 'utf8'));
     const shapes = new Set(report.results?.map(r => `${r.accountPrefix}:${r.kind}`));
     if (report.status !== 'passed' || report.checkpoints !== 6 || shapes.size !== 6
-      || ['clair','maroo'].some(prefix => ['deposit','transfer','withdraw'].some(kind => !shapes.has(`${prefix}:${kind}`)))
+      || ['clair','testevm'].some(prefix => ['deposit','transfer','withdraw'].some(kind => !shapes.has(`${prefix}:${kind}`)))
       || report.results.some(r => r.proofBytes !== 164 || r.changedProofRejected !== true || r.witnessBytes <= 12 + 23 * 32)) throw new Error('V2 native workflow evidence incomplete');
     if (env.CLAIRVEIL_AUDIT_REPORT) writeFileSync(resolve(env.CLAIRVEIL_AUDIT_REPORT), JSON.stringify(report, null, 2) + '\n', { flag: 'wx', mode: 0o600 });
     return report;

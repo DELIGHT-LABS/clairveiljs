@@ -1,70 +1,29 @@
+import { toBech32 } from "@cosmjs/encoding";
 import {
+  buildRootSigningMessage,
   defaultAccountPrefix,
   derivePrivacyMaterial,
   hexFromBytes,
+  normalizeHex,
   bytesFromHex
 } from "../core/crypto.js";
 import {
   base64FromBytes,
   bytesFromBase64,
+  hash160,
   utf8Bytes
 } from "../core/browser-crypto.js";
 
-function bytesToBase64(bytes) {
-  return base64FromBytes(bytes);
-}
-
-function base64ToBytes(value, label = "base64") {
-  return bytesFromBase64(value, label);
-}
-
 function normalizePubKeyHex(value) {
-  if (value instanceof Uint8Array || ArrayBuffer.isView(value)) {
-    if (value.length === 0) {
-      throw new Error("transparent pubkey bytes must be non-empty");
-    }
-    return hexFromBytes(value);
-  }
-  const text = String(value || "").trim().replace(/^0x/i, "").toLowerCase();
-  if (text.length === 0 || text.length % 2 !== 0 || !/^[0-9a-f]+$/.test(text)) {
-    throw new Error("transparent pubkey must be non-empty even-length hex bytes");
-  }
-  return text;
+  return normalizeHex(value instanceof Uint8Array ? hexFromBytes(value) : value, "transparent pubkey");
 }
 
-function normalizeSignatureBytes(signature, label = "privacy root signature") {
-  if (signature instanceof Uint8Array || ArrayBuffer.isView(signature)) {
-    return Uint8Array.from(signature);
+function normalizeSignatureBytes(signature) {
+  if (signature instanceof Uint8Array) return Uint8Array.from(signature);
+  if (typeof signature === "string" && signature.startsWith("0x")) {
+    return bytesFromHex(signature, "privacy root signature");
   }
-  if (typeof signature === "string") {
-    const text = signature.trim();
-    if (/^0x[0-9a-fA-F]+$/.test(text)) {
-      return bytesFromHex(text.replace(/^0x/i, ""), label);
-    }
-    if (text.length >= 64 && text.length % 2 === 0 && /^[0-9a-fA-F]+$/.test(text)) {
-      throw new Error(`${label} hex strings must be prefixed with 0x`);
-    }
-    return base64ToBytes(text, label);
-  }
-  if (signature?.signatureHex || signature?.signature_hex) {
-    return bytesFromHex(signature.signatureHex ?? signature.signature_hex, label);
-  }
-  if (signature?.signatureBase64 || signature?.signature_base64) {
-    return base64ToBytes(signature.signatureBase64 ?? signature.signature_base64, label);
-  }
-  if (signature?.signature) {
-    return normalizeSignatureBytes(signature.signature, label);
-  }
-  throw new Error(`${label} must be bytes, hex, or base64`);
-}
-
-export function buildPrivacyRootSigningMessage({ address, transparentPubKeyHex, pubKeyHex }) {
-  const resolvedPubKeyHex = normalizePubKeyHex(transparentPubKeyHex ?? pubKeyHex);
-  return [
-    "clairveil-root-v1",
-    `address:${String(address || "").trim()}`,
-    `pubkey:${resolvedPubKeyHex}`
-  ].join("\n");
+  throw new Error("privacy root signature must be bytes or hex prefixed with 0x");
 }
 
 export function createWalletAdapter(input = {}) {
@@ -81,18 +40,7 @@ export function createWalletAdapter(input = {}) {
 
   const getPubKeyHex = input.getPubKeyHex
     ? async () => normalizePubKeyHex(await input.getPubKeyHex())
-    : async () => normalizePubKeyHex(input.pubKeyHex ?? input.pub_key_hex ?? input.pubKeyBytes ?? input.pub_key_bytes);
-
-  const signPrivacyRootBase64 = async (messageBytes, context = {}) => {
-    if (input.signPrivacyRootBase64) {
-      return String(await input.signPrivacyRootBase64(messageBytes, context));
-    }
-    if (!input.signPrivacyRoot) {
-      throw new Error("wallet adapter signPrivacyRoot(messageBytes) is required");
-    }
-    const signature = await input.signPrivacyRoot(messageBytes, context);
-    return bytesToBase64(normalizeSignatureBytes(signature));
-  };
+    : async () => normalizePubKeyHex(input.pubKeyHex ?? input.pubKeyBytes);
 
   return {
     async getAddress() {
@@ -103,16 +51,11 @@ export function createWalletAdapter(input = {}) {
       return getPubKeyHex();
     },
 
-    async getPubKeyBytes() {
-      return bytesFromHex(await getPubKeyHex(), "wallet pubkey");
-    },
-
     async signPrivacyRoot(messageBytes, context = {}) {
-      return base64ToBytes(await signPrivacyRootBase64(messageBytes, context), "privacy root signature");
-    },
-
-    async signPrivacyRootBase64(messageBytes, context = {}) {
-      return signPrivacyRootBase64(messageBytes, context);
+      if (typeof input.signPrivacyRoot !== "function") {
+        throw new Error("wallet adapter signPrivacyRoot(messageBytes) is required");
+      }
+      return normalizeSignatureBytes(await input.signPrivacyRoot(messageBytes, context));
     },
 
     async signDirect(signDoc, context = {}) {
@@ -135,33 +78,26 @@ export async function derivePrivacyMaterialFromWallet(walletLike, options = {}) 
   const wallet = createWalletAdapter(walletLike);
   const address = await wallet.getAddress();
   const pubKeyHex = await wallet.getPubKeyHex();
-  const signingMessage = buildPrivacyRootSigningMessage({
-    address,
-    transparentPubKeyHex: pubKeyHex
-  });
-  const messageBytes = utf8Bytes(signingMessage);
-  const signatureBase64 = await wallet.signPrivacyRootBase64(messageBytes, {
-    address,
-    pubKeyHex,
-    signingMessage
-  });
-  const material = derivePrivacyMaterial({
-    address,
-    pubKeyHex,
-    signatureBase64,
+  const prefixes = {
+    accountPrefix: options.accountPrefix,
     shieldedPrefix: options.shieldedPrefix ?? walletLike?.shieldedPrefix
-  });
-
-  return {
-    ...material,
+  };
+  const signingMessage = buildRootSigningMessage(address, pubKeyHex, prefixes);
+  const messageBytes = utf8Bytes(signingMessage);
+  const signature = await wallet.signPrivacyRoot(messageBytes, {
     address,
     pubKeyHex,
-    signatureBase64,
     signingMessage
-  };
+  });
+  return derivePrivacyMaterial({
+    address,
+    pubKeyHex,
+    signatureBase64: base64FromBytes(signature),
+    ...prefixes
+  });
 }
 
-export function createKeplrWalletAdapter({ keplr, chainId, address, accountPrefix, bech32Prefix = accountPrefix ?? defaultAccountPrefix } = {}) {
+export function createKeplrWalletAdapter({ keplr, chainId, address, accountPrefix = defaultAccountPrefix } = {}) {
   if (!keplr) {
     throw new Error("keplr instance is required");
   }
@@ -175,8 +111,8 @@ export function createKeplrWalletAdapter({ keplr, chainId, address, accountPrefi
     if (address && resolved.bech32Address !== address) {
       throw new Error(`Keplr address mismatch: expected ${address}, got ${resolved.bech32Address}`);
     }
-    if (!resolved.bech32Address.startsWith(`${bech32Prefix}1`)) {
-      throw new Error(`Keplr address prefix mismatch: expected ${bech32Prefix}`);
+    if (!resolved.bech32Address.startsWith(`${accountPrefix}1`)) {
+      throw new Error(`Keplr address prefix mismatch: expected ${accountPrefix}`);
     }
     return resolved;
   }
@@ -195,8 +131,11 @@ export function createKeplrWalletAdapter({ keplr, chainId, address, accountPrefi
         throw new Error("Keplr signArbitrary is required for Clairveil root signing");
       }
       const resolved = await key();
+      if (resolved.bech32Address !== toBech32(accountPrefix, hash160(resolved.pubKey))) {
+        throw new Error("Keplr Cosmos address must match the wallet public key. Use keplr.ethereum for EVM signing.");
+      }
       const signature = await keplr.signArbitrary(chainId, resolved.bech32Address, signingMessage);
-      return base64ToBytes(signature.signature, "Keplr arbitrary signature");
+      return bytesFromBase64(signature.signature, "Keplr arbitrary signature");
     },
 
     async signDirect(signDoc) {
@@ -220,16 +159,14 @@ export function createKeplrWalletAdapter({ keplr, chainId, address, accountPrefi
 export function createOfflineSignerWalletAdapter({
   signer,
   address,
-  accountPrefix,
-  bech32Prefix = accountPrefix ?? defaultAccountPrefix,
-  signPrivacyRoot,
-  signPrivacyRootBase64
+  accountPrefix = defaultAccountPrefix,
+  signPrivacyRoot
 } = {}) {
   if (!signer) {
     throw new Error("CosmJS offline signer is required");
   }
-  if (!signPrivacyRoot && !signPrivacyRootBase64) {
-    throw new Error("offline signer adapter requires signPrivacyRoot or signPrivacyRootBase64 for Clairveil root signing");
+  if (typeof signPrivacyRoot !== "function") {
+    throw new Error("offline signer adapter requires signPrivacyRoot for Clairveil root signing");
   }
 
   async function account() {
@@ -243,8 +180,8 @@ export function createOfflineSignerWalletAdapter({
     if (!selected) {
       throw new Error(`offline signer has no account ${address}`);
     }
-    if (!selected.address.startsWith(`${bech32Prefix}1`)) {
-      throw new Error(`offline signer address prefix mismatch: expected ${bech32Prefix}`);
+    if (!selected.address.startsWith(`${accountPrefix}1`)) {
+      throw new Error(`offline signer address prefix mismatch: expected ${accountPrefix}`);
     }
     if (!selected.pubkey) {
       throw new Error("offline signer account pubkey is required");
@@ -262,7 +199,6 @@ export function createOfflineSignerWalletAdapter({
     },
 
     signPrivacyRoot,
-    signPrivacyRootBase64,
 
     async signDirect(signDoc) {
       if (typeof signer.signDirect !== "function") {

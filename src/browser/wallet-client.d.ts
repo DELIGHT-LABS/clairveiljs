@@ -10,6 +10,7 @@ import type {
   PrivacyScanResumeOptions,
   TypedWalletScanOptions,
   QueryRetryOptions,
+  RelayChainTimeInput,
   ReservationReconciliationState,
   ReserveResponse,
   BatchOperationEvidenceHashes,
@@ -39,6 +40,7 @@ import type {
   EvmDepositMode,
   EvmContractAdapter,
   EvmPrivacyAuthorizationTypedDataDomain,
+  Eip1193Provider,
   Eip1193WalletAdapter,
   EvmPrivacyActionAuthorization,
   EvmPrivacyAuthorizationRequest,
@@ -149,7 +151,7 @@ export interface BrowserCosmosWalletProfile extends BrowserWalletProfileBase {
 
 interface BrowserEvmWalletProfileBase extends BrowserWalletProfileBase {
   transport: "evm";
-  wallet: "metamask";
+  wallet: "metamask" | "keplr";
   evmRpc: string;
   evmChainId: string;
   evmChainName: string;
@@ -955,20 +957,6 @@ export interface PreparedEvmWithdraw extends ReservationReconciliationState {
 
 export type PreparedWithdraw = PreparedCosmosWithdraw | PreparedEvmWithdraw;
 
-type RelayChainTimeInput = {
-  chainNowUnix?: number;
-  chain_now_unix?: number;
-  /** @deprecated Use chainNowUnix with the latest chain block time. */
-  nowUnix?: number;
-  /** @deprecated Use chain_now_unix with the latest chain block time. */
-  now_unix?: number;
-} & (
-  | { chainNowUnix: number }
-  | { chain_now_unix: number }
-  | { nowUnix: number }
-  | { now_unix: number }
-);
-
 export type PrepareEvmRelayWithdrawTransactionOptionsInput = {
   transactionOptions?: EvmPrivacyTransactionOptions;
   transaction_options?: EvmPrivacyTransactionOptions;
@@ -1262,6 +1250,9 @@ export class ClairveilBrowserClient<
   buildRootSigningMessage(address: ClairAddress, pubKeyHex: Hex): string;
   verifySignerPubKey(address: ClairAddress, pubKeyHex: Hex): object;
   evmAccountIdentity(address: string): { evmAddress: string; address: ClairAddress; pubKeyHex: Hex };
+  signEvmPrivacyRoot(input: { provider: Eip1193Provider; account: string }): Promise<{
+    walletType: "evm"; address: ClairAddress; pubKeyHex: Hex; signatureBase64: Base64;
+  }>;
   derivePrivacyAccount(input: BrowserWalletIdentityInput): DerivedPrivacyAccount;
   getBalances(address: ClairAddress): Promise<BrowserBalancesResponse>;
   waitForTx(txHash: Hex, options?: { attempts?: number; intervalMs?: number }): Promise<TxSearchResult | null>;
@@ -1406,7 +1397,7 @@ export function createClairveilBrowserClient(
 export function validateBrowserWalletProfile<TProfile extends BrowserWalletProfile>(profile: TProfile): TProfile;
 export function validateClairveilWebClientConfig(config: ClairveilWebClientConfig | object): ValidatedClairveilWebClientConfig;
 export function resolveActiveClairveilWebClientProfile(config: ClairveilWebClientConfig | object): BrowserWalletProfile;
-export function buildRootSigningMessage(address: ClairAddress, pubKeyHex: Hex): string;
+export { buildRootSigningMessage } from "../core/crypto.js";
 export function evmAddressToBech32(address: string, prefix: string): string;
 export function verifySignerPubKey(address: ClairAddress, pubKeyHex: Hex): object;
 

@@ -1,3 +1,4 @@
+import { isEvmRootKey } from "../core/evm-root.js";
 import { createPrivacyIdentity } from "../wallet-kernel/identity.js";
 import { queryActiveAuditSnapshotV2 } from "../privacy/audit-config-v2.js";
 import { toBech32 } from "@cosmjs/encoding";
@@ -12,12 +13,14 @@ import {
   UserDisclosureMode
 } from "../generated/clairveil/privacy/v1/tx.js";
 import {
+  buildRootSigningMessage,
   bytesFromHex,
   bytesToBigIntBE,
   decodeShieldedAddress,
   defaultAccountPrefix,
   deriveDisclosureKeys,
   derivePrivacyMaterial,
+  deriveShieldedAddress,
   deriveSpendKeys,
   deriveViewKeys,
   FIELD_MODULUS,
@@ -794,12 +797,6 @@ function maxUint64Cursor(values, label) {
   return maximum <= BigInt(Number.MAX_SAFE_INTEGER) ? Number(maximum) : maximum.toString();
 }
 
-function decrementUint64Cursor(value, label) {
-  const parsed = uint64CursorBigInt(value ?? 0, label);
-  const decremented = parsed > 0n ? parsed - 1n : 0n;
-  return decremented <= BigInt(Number.MAX_SAFE_INTEGER) ? Number(decremented) : decremented.toString();
-}
-
 function normalizeDelayMs(value, label) {
   const number = Number(value);
   if (!Number.isFinite(number) || number < 0) {
@@ -964,14 +961,6 @@ export function normalizeRpcEndpoint(rpc) {
 
 export function normalizeRestEndpoint(rest) {
   return rest.replace(/\/$/, "");
-}
-
-export function buildRootSigningMessage(address, pubKeyHex) {
-  return [
-    "clairveil-root-v1",
-    `address:${address}`,
-    `pubkey:${pubKeyHex}`
-  ].join("\n");
 }
 
 export function cosmosAddressFromPubKey(pubKeyHex, prefix = "clair") {
@@ -1928,6 +1917,22 @@ function indexedTxToRestish(tx) {
   };
 }
 
+async function resolveWalletMaterial(client, material, wallet) {
+  if (!material) return client.deriveWalletPrivacyMaterial(wallet);
+  // Supplied material bypasses the wallet adapter. Check the signed identity
+  // before using its root, including when restoring a cached EVM wallet.
+  const { address, pubKeyHex, signingMessage } = material;
+  if (isEvmRootKey(pubKeyHex) || signingMessage) {
+    if (!address || !pubKeyHex) {
+      throw new Error("Wallet and note store operations require an address and signing key");
+    }
+    if (buildRootSigningMessage(address, pubKeyHex, client) !== signingMessage) {
+      throw new Error("Privacy material does not match the wallet signing message");
+    }
+  }
+  return material;
+}
+
 async function resolvePreparationContext(client, { privacyIdentity, chainActor, material, wallet, executionBuilder, scanOnly = false }) {
   if (privacyIdentity !== undefined || chainActor !== undefined) {
     if (!privacyIdentity || material !== undefined || wallet !== undefined) throw new Error("independent identity cannot mix legacy material or wallet setup");
@@ -1943,10 +1948,34 @@ async function resolvePreparationContext(client, { privacyIdentity, chainActor, 
         if (!/^0x[0-9a-f]{40}$/.test(actor.address) || !/^0x(?:0|[1-9a-f][0-9a-f]*)$/.test(actor.chainId) || (!scanOnly && typeof executionBuilder !== "function")) throw new Error("EVM actor requires an explicit execution builder");
       } else throw new Error("unsupported chain actor namespace");
     } else if (!scanOnly) throw new Error("chain actor is required for transaction preparation");
-    return { identity, actor, creator: actor?.namespace === "eip155" ? toBech32(client.accountPrefix, rawBytesFromHex(actor.address.slice(2), "EVM actor")) : actor?.address, publicAccount: identity.publicIdentity, ownerId: identity.publicIdentity.shieldedAddress };
+    return {
+      identity, actor,
+      creator: actor?.namespace === "eip155" ? toBech32(client.accountPrefix, rawBytesFromHex(actor.address.slice(2), "EVM actor")) : actor?.address,
+      publicAccount: identity.publicIdentity,
+      ownerId: identity.publicIdentity.shieldedAddress,
+      bindShieldedStore: true
+    };
   }
-  const legacy = material || await client.deriveWalletPrivacyMaterial(wallet);
-  return { identity: { rootSeed: legacy.rootSeed, publicIdentity: { shieldedAddress: legacy.shieldedAddress } }, actor: { address: legacy.address, pubKeyHex: legacy.pubKeyHex }, creator: legacy.address, publicAccount: publicPrivacyAccount(legacy), ownerId: legacy.address };
+  const resolved = await resolveWalletMaterial(client, material, wallet);
+  const { address, pubKeyHex, rootSeed, shieldedAddress } = resolved;
+  const bindShieldedStore = isEvmRootKey(pubKeyHex);
+  return {
+    identity: { rootSeed, publicIdentity: { shieldedAddress } },
+    actor: { address, pubKeyHex },
+    creator: address,
+    publicAccount: publicPrivacyAccount(resolved),
+    ownerId: bindShieldedStore ? shieldedAddress : address,
+    bindShieldedStore
+  };
+}
+
+// Never resume a cursor or merge notes belonging to a different account.
+function assertShieldedNoteStore(cached, context) {
+  if (cached.owner === context.ownerId) return;
+  const empty = !cached.scanCursor && !cached.notes?.length && !cached.lastScannedTxHash &&
+    !Number(cached.lastScannedHeight || 0) && !Number(cached.lastScannedSequence || 0);
+  if (empty && !cached.owner) return;
+  throw new Error("Shielded note store identity mismatch. Use a separate store for this shielded address and rescan.");
 }
 
 function publicPrivacyAccount(material) {
@@ -2484,6 +2513,19 @@ async function markSigningReservationRejected(context, error) {
   } catch (bookkeepingError) {
     throw attachReservationBookkeepingError(error, bookkeepingError);
   }
+}
+
+function deriveDisclosureMaterial(client, signer) {
+  const pubKeyHex = signer.pubKeyHex ?? signer.pub_key_hex;
+  const skipSignerCheck = signer.skipSignerPubKeyCheck ?? signer.skip_signer_pubkey_check;
+  if (!skipSignerCheck) assertSignerPubKey(signer.address, pubKeyHex, client.bech32Prefix);
+  return derivePrivacyMaterial({
+    address: signer.address,
+    pubKeyHex,
+    signatureBase64: signer.signatureBase64 ?? signer.signature_base64,
+    accountPrefix: client.accountPrefix,
+    shieldedPrefix: client.shieldedPrefix
+  });
 }
 
 function resolveDisclosureAssetDenom(assetDenom, asset_denom, defaultDenom) {
@@ -3361,6 +3403,7 @@ export class ClairveilJS {
 
   async deriveWalletPrivacyMaterial(wallet) {
     return derivePrivacyMaterialFromWallet(wallet, {
+      accountPrefix: this.accountPrefix,
       shieldedPrefix: this.shieldedPrefix
     });
   }
@@ -3390,8 +3433,7 @@ export class ClairveilJS {
     scanSource,
     scan_source,
     strictPrivacyScan,
-    strict_privacy_scan,
-    requireTypedScan = false
+    strict_privacy_scan
   } = {}) {
     for (const [value, label] of [
       [strictPrivacyScan, "strictPrivacyScan"],
@@ -3405,16 +3447,20 @@ export class ClairveilJS {
         strictPrivacyScan !== strict_privacy_scan) {
       throw new Error("strictPrivacyScan aliases conflict");
     }
-    const strictTypedScan = Boolean(strictPrivacyScan ?? strict_privacy_scan ?? false);
+    if ((strictPrivacyScan ?? strict_privacy_scan) === false) {
+      throw new Error("privacy scans require strictPrivacyScan=true");
+    }
     const resolvedMaxPages = resolveScanMaxPagesAlias(maxPages, max_pages) ?? 1;
     const requestedEventTypes = event_types ?? eventTypes;
     const resolvedEventTypes = requestedEventTypes ?? ["deposit", "shielded_transfer"];
     const pageLimit = Math.max(1, Number(limit || 200));
     const pageBudget = resolvedMaxPages;
     // `privacy_scan` intentionally rejects event filters so its cursor proves
-    // progress across zero-output events. Legacy sources remain available only
-    // when a low-level diagnostic caller selects one explicitly.
+    // progress across zero-output events. Diagnostics must opt into their source.
     const source = scan_source ?? scanSource ?? "privacy_scan";
+    if (!["privacy_scan", "scan_events", "privacy_events"].includes(source)) {
+      throw new Error("unsupported scan source");
+    }
     if (source !== "privacy_scan" && resolvedEventTypes.some(value => String(value || "").trim() === "batch_transfer")) {
       throw new Error("batch_transfer outputs require the typed privacy-scan-v2 source");
     }
@@ -3423,13 +3469,10 @@ export class ClairveilJS {
       if ((event_types ?? eventTypes) != null && (event_types ?? eventTypes).some(value => String(value || "").trim())) {
         throw new Error("unified privacy scan must not filter event types; zero-output summaries are required for safe cursor advancement");
       }
-      const legacyHeight = afterHeight ?? after_height;
-      const requestedAfter = after ?? (legacyHeight == null
-        ? { height: 0, globalSequence: 0, outputIndex: 0 }
-        // The legacy cursors cannot prove an exact typed-output position.
-        // Rewind a height and deduplicate locally rather than skipping a
-        // partial typed event during migration.
-        : { height: decrementUint64Cursor(legacyHeight, "unified scan migration height"), globalSequence: 0, outputIndex: 0 });
+      if ((afterHeight ?? after_height) != null || (afterSequence ?? after_sequence) != null) {
+        throw new Error("privacy_scan requires a full typed after cursor");
+      }
+      const requestedAfter = after ?? { height: 0, globalSequence: 0, outputIndex: 0 };
       const initialAfter = validatePrivacyScanPageV2({
         scanSchemaVersion: "privacy-scan-v2",
         summaries: [],
@@ -3450,89 +3493,46 @@ export class ClairveilJS {
       const validationState = requestedValidationState == null
         ? createPrivacyScanValidationStateV2()
         : restorePrivacyScanValidationStateV2(requestedValidationState);
-      try {
-        let eventCompletionPages = 0;
-        for (;;) {
-          const pendingEntries = [...validationState.pending_summary_by_event.values()];
-          if (pendingEntries.length > 1) {
-            throw new Error("privacy scan validation state contains multiple partial events");
-          }
-          const pendingSummary = pendingEntries[0];
-          if (pagesScanned >= pageBudget && !pendingSummary) break;
-          if (pagesScanned >= pageBudget && eventCompletionPages >= maxPrivacyScanEventCompletionPages) {
-            throw new Error("privacy scan could not complete the current event within the bounded continuation budget");
-          }
-          const configuredOutputLimit = Number(outputLimit ?? output_limit ?? pageLimit);
-          const remainingEventOutputs = pendingSummary
-            ? pendingSummary.output_count - pendingSummary.last_output_index - 1
-            : 0;
-          const request = {
-            after: currentAfter,
-            outputLimit: pendingSummary
-              ? configuredOutputLimit > 0
-                ? Math.min(configuredOutputLimit, remainingEventOutputs)
-                : remainingEventOutputs
-              : configuredOutputLimit,
-            eventLimit: eventLimit ?? event_limit,
-            maxEncodedBytes: maxEncodedBytes ?? max_encoded_bytes,
-            // Deliberately request every event: zero-output summaries prove
-            // cursor progress across withdraws and filtered wallet outputs.
-            eventTypes: []
-          };
-          const pageResult = await this.queryPrivacyScan({ ...request, validationState });
-          found.push(...processPrivacyScanPageV2(pageResult, { rootSeed }));
-          currentAfter = {
-            height: pageResult.next_cursor.height,
-            globalSequence: pageResult.next_cursor.global_sequence,
-            outputIndex: pageResult.next_cursor.output_index
-          };
-          scannedEvents += pageResult.scanned_event_count;
-          pagesScanned += 1;
-          if (pendingSummary && pagesScanned > pageBudget) eventCompletionPages += 1;
-          hasMore = pageResult.has_more;
-          if (!hasMore) break;
+      let eventCompletionPages = 0;
+      for (;;) {
+        const pendingEntries = [...validationState.pending_summary_by_event.values()];
+        if (pendingEntries.length > 1) {
+          throw new Error("privacy scan validation state contains multiple partial events");
         }
-      } catch (error) {
-        const endpointIsAbsent = pagesScanned === 0 && (
-          error?.status === 404 || error?.status === 405 || error?.status === 501
-        );
-        if (!endpointIsAbsent) throw error;
-        if (requireTypedScan) throw error;
-        if (this.enableExperimentalBatchTransfer) {
-          throw new Error(
-            "typed privacy-scan-v2 is required while one-proof batch transfer support is enabled",
-            { cause: error }
-          );
+        const pendingSummary = pendingEntries[0];
+        if (pagesScanned >= pageBudget && !pendingSummary) break;
+        if (pagesScanned >= pageBudget && eventCompletionPages >= maxPrivacyScanEventCompletionPages) {
+          throw new Error("privacy scan could not complete the current event within the bounded continuation budget");
         }
-        // Strict wallet/spend scans never interpret an unavailable typed route
-        // as proof that only the legacy projection exists. A 404/405/501 can
-        // also mean a broken v0.4 gateway or deployment, so fail closed even
-        // before the first typed cursor has been persisted.
-        if (strictTypedScan) throw error;
-        // A typed cursor may point inside an event's output list, while the
-        // compatibility endpoint only has an event-level cursor. Rewind one
-        // height only when translating an actual typed cursor. If the caller
-        // supplied a legacy (height, sequence) cursor, preserve it exactly:
-        // the typed probe already rewound it and a missing typed endpoint must
-        // not make repeated compatibility syncs walk backwards.
-        const fallbackFromLegacyCursor = after == null && legacyHeight != null;
-        const fallbackAfterHeight = fallbackFromLegacyCursor
-          ? uint64CursorValue(legacyHeight, "unified scan legacy fallback height")
-          : decrementUint64Cursor(initialAfter.height ?? 0, "unified scan fallback height");
-        const fallbackAfterSequence = fallbackFromLegacyCursor
-          ? uint64CursorValue(afterSequence ?? after_sequence ?? 0, "unified scan legacy fallback sequence")
+        const configuredOutputLimit = Number(outputLimit ?? output_limit ?? pageLimit);
+        const remainingEventOutputs = pendingSummary
+          ? pendingSummary.output_count - pendingSummary.last_output_index - 1
           : 0;
-        return this.scanNotes({
-          rootSeed,
-          afterHeight: fallbackAfterHeight,
-          afterSequence: fallbackAfterSequence,
-          page: 1,
-          limit: pageLimit,
-          maxPages: pageBudget,
-          eventTypes: resolvedEventTypes,
-          includeFoundNotes,
-          scanSource: "scan_events"
-        });
+        const request = {
+          after: currentAfter,
+          outputLimit: pendingSummary
+            ? configuredOutputLimit > 0
+              ? Math.min(configuredOutputLimit, remainingEventOutputs)
+              : remainingEventOutputs
+            : configuredOutputLimit,
+          eventLimit: eventLimit ?? event_limit,
+          maxEncodedBytes: maxEncodedBytes ?? max_encoded_bytes,
+          // Deliberately request every event: zero-output summaries prove
+          // cursor progress across withdraws and filtered wallet outputs.
+          eventTypes: []
+        };
+        const pageResult = await this.queryPrivacyScan({ ...request, validationState });
+        found.push(...processPrivacyScanPageV2(pageResult, { rootSeed }));
+        currentAfter = {
+          height: pageResult.next_cursor.height,
+          globalSequence: pageResult.next_cursor.global_sequence,
+          outputIndex: pageResult.next_cursor.output_index
+        };
+        scannedEvents += pageResult.scanned_event_count;
+        pagesScanned += 1;
+        if (pendingSummary && pagesScanned > pageBudget) eventCompletionPages += 1;
+        hasMore = pageResult.has_more;
+        if (!hasMore) break;
       }
       const result = await scanNotesCore({
         rootSeed,
@@ -3580,10 +3580,7 @@ export class ClairveilJS {
       };
     }
 
-    let legacyAfterHeight = afterHeight;
-    let legacyAfterHeightAlias = after_height;
-    let legacyPage = page;
-    if (source !== "privacy_events") {
+    if (source === "scan_events") {
       const startAfterHeight = uint64CursorValue(afterHeight ?? after_height ?? 0, "scan after height");
       const startAfterSequence = uint64CursorValue(afterSequence ?? after_sequence ?? 0, "scan after sequence");
       const events = [];
@@ -3592,95 +3589,81 @@ export class ClairveilJS {
       let pagesScanned = 0;
       let hasMore = false;
       let lastData = null;
-      try {
-        for (; pagesScanned < pageBudget;) {
-          const request = {
-            afterHeight: currentAfterHeight,
-            afterSequence: currentAfterSequence,
-            limit: pageLimit,
-            eventTypes: resolvedEventTypes
-          };
-          const data = validateScanEventsResponse(await this.fetchScanEvents(request), request);
-          lastData = data;
-          events.push(...(data.events || []));
-          pagesScanned += 1;
-          hasMore = Boolean(data.has_more ?? data.hasMore);
-          const nextHeight = uint64CursorValue(data.next_height ?? data.nextHeight ?? currentAfterHeight, "scan next height");
-          const nextSequence = uint64CursorValue(data.next_sequence ?? data.nextSequence ?? currentAfterSequence, "scan next sequence");
-          if (
-            hasMore &&
-            compareUint64Cursor(nextHeight, currentAfterHeight, "scan height") === 0 &&
-            compareUint64Cursor(nextSequence, currentAfterSequence, "scan sequence") === 0
-          ) {
-            throw new Error("scan events cursor did not advance");
-          }
-          currentAfterHeight = nextHeight;
-          currentAfterSequence = nextSequence;
-          if (!hasMore) break;
-        }
-
-        const result = await scanNotesCore({
-          rootSeed,
-          events,
-          checkNullifiers: nullifiers => this.checkNullifiers(nullifiers),
-          checkNullifier: nullifierHex => this.checkNullifier(nullifierHex),
-          includeFoundNotes
-        });
-        const cursor = scanEventsCursor(lastData || {
-          events,
-          limit: pageLimit,
-          has_more: hasMore,
-          next_height: currentAfterHeight,
-          next_sequence: currentAfterSequence,
-          scan_format_version: 1,
-          view_tag_version: 1
-        }, {
-          afterHeight: startAfterHeight,
-          afterSequence: startAfterSequence,
+      for (; pagesScanned < pageBudget;) {
+        const request = {
+          afterHeight: currentAfterHeight,
+          afterSequence: currentAfterSequence,
           limit: pageLimit,
           eventTypes: resolvedEventTypes
-        });
-        return {
-          ...result,
-          diagnostics: {
-            ...result.diagnostics,
-            pages_scanned: pagesScanned,
-            max_pages: pageBudget
-          },
-          scanCursor: {
-            ...cursor,
-            pages_scanned: pagesScanned,
-            completed: !hasMore
-          },
-          nextScanOptions: nextPrivacyScanOptions({
-            ...cursor,
-            pages_scanned: pagesScanned,
-            completed: !hasMore
-          }, {
-            maxPages: pageBudget,
-            includeFoundNotes,
-            eventTypes: resolvedEventTypes
-          })
         };
-      } catch (error) {
-        const canFallback = pagesScanned === 0 && (
-          error?.status === 404 || error?.status === 405 || error?.status === 501
-        );
-        if (!canFallback) throw error;
-        // The legacy endpoint begins at after_height + 1 and has no sequence
-        // cursor. Rewind one block so a mid-block scan_events cursor cannot
-        // skip the remaining events at that height.
-        const rewindHeight = decrementUint64Cursor(startAfterHeight, "scan fallback height");
-        legacyAfterHeight = rewindHeight;
-        legacyAfterHeightAlias = rewindHeight;
-        legacyPage = 1;
+        const data = validateScanEventsResponse(await this.fetchScanEvents(request), request);
+        lastData = data;
+        events.push(...(data.events || []));
+        pagesScanned += 1;
+        hasMore = Boolean(data.has_more ?? data.hasMore);
+        const nextHeight = uint64CursorValue(data.next_height ?? data.nextHeight ?? currentAfterHeight, "scan next height");
+        const nextSequence = uint64CursorValue(data.next_sequence ?? data.nextSequence ?? currentAfterSequence, "scan next sequence");
+        if (
+          hasMore &&
+          compareUint64Cursor(nextHeight, currentAfterHeight, "scan height") === 0 &&
+          compareUint64Cursor(nextSequence, currentAfterSequence, "scan sequence") === 0
+        ) {
+          throw new Error("scan events cursor did not advance");
+        }
+        currentAfterHeight = nextHeight;
+        currentAfterSequence = nextSequence;
+        if (!hasMore) break;
       }
+
+      const result = await scanNotesCore({
+        rootSeed,
+        events,
+        checkNullifiers: nullifiers => this.checkNullifiers(nullifiers),
+        checkNullifier: nullifierHex => this.checkNullifier(nullifierHex),
+        includeFoundNotes
+      });
+      const cursor = scanEventsCursor(lastData || {
+        events,
+        limit: pageLimit,
+        has_more: hasMore,
+        next_height: currentAfterHeight,
+        next_sequence: currentAfterSequence,
+        scan_format_version: 1,
+        view_tag_version: 1
+      }, {
+        afterHeight: startAfterHeight,
+        afterSequence: startAfterSequence,
+        limit: pageLimit,
+        eventTypes: resolvedEventTypes
+      });
+      return {
+        ...result,
+        diagnostics: {
+          ...result.diagnostics,
+          pages_scanned: pagesScanned,
+          max_pages: pageBudget
+        },
+        scanCursor: {
+          ...cursor,
+          pages_scanned: pagesScanned,
+          completed: !hasMore
+        },
+        nextScanOptions: nextPrivacyScanOptions({
+          ...cursor,
+          pages_scanned: pagesScanned,
+          completed: !hasMore
+        }, {
+          maxPages: pageBudget,
+          includeFoundNotes,
+          eventTypes: resolvedEventTypes
+        })
+      };
     }
 
-    const startPage = Math.max(1, Number(legacyPage || 1));
+    const startPage = Math.max(1, Number(page || 1));
     const baseRequest = {
-      afterHeight: legacyAfterHeight,
-      after_height: legacyAfterHeightAlias,
+      afterHeight,
+      after_height,
       limit: pageLimit,
       eventTypes: resolvedEventTypes
     };
@@ -3853,6 +3836,7 @@ export class ClairveilJS {
       address,
       pubKeyHex: pubKeyHex ?? pub_key_hex,
       signatureBase64: signatureBase64 ?? signature_base64,
+      accountPrefix: this.accountPrefix,
       shieldedPrefix: this.shieldedPrefix
     });
     return {
@@ -4009,78 +3993,34 @@ export class ClairveilJS {
       strict_privacy_scan
     });
     const context = await resolvePreparationContext(this, { privacyIdentity, chainActor, material, wallet, scanOnly: true });
-    const resolvedMaxPages = resolveScanMaxPagesAlias(maxPages, max_pages) ?? 1;
-    let resolvedAfter = walletScanOptions.after;
-    let resolvedAfterHeight = walletScanOptions.afterHeight;
-    let resolvedAfterSequence = walletScanOptions.afterSequence;
-    let resolvedPage = walletScanOptions.page;
-    let resolvedScanSource = "privacy_scan";
-    let resolvedValidationStateSnapshot = walletScanOptions.validationStateSnapshot;
-    if (resolvedAfter == null && resolvedAfterHeight == null && noteStore) {
+    if (noteStore && (context.bindShieldedStore || walletScanOptions.after == null)) {
       const cached = await noteStore.load();
-      const cachedCursor = cached.scanCursor || {};
-      if (cachedCursor.source === "privacy_scan") {
-        const next = nextPrivacyScanOptions(cachedCursor, { limit, maxPages: resolvedMaxPages });
-        resolvedAfter = next.after;
-        resolvedValidationStateSnapshot = resolvedValidationStateSnapshot ?? next.validationStateSnapshot;
-      } else if (cachedCursor.source === "scan_events" || cachedCursor.source === "privacy_events") {
-        const next = nextPrivacyScanOptions(cachedCursor, { limit, maxPages: resolvedMaxPages });
-        // A legacy cursor cannot prove an output position. Migrate by rewinding
-        // one height and deduplicating typed outputs locally; never continue to
-        // persist a legacy wallet cursor.
-        resolvedAfter = {
-          height: decrementUint64Cursor(next.afterHeight ?? cached.lastScannedHeight ?? 0, "typed wallet scan migration height"),
-          globalSequence: 0,
-          outputIndex: 0
-        };
-        resolvedAfterHeight = undefined;
-        resolvedAfterSequence = undefined;
-        resolvedPage = undefined;
-      } else if (cachedCursor.has_more && (cachedCursor.next_sequence != null || cachedCursor.nextSequence != null)) {
-        resolvedAfter = {
-          height: decrementUint64Cursor(
-            cachedCursor.next_height ?? cachedCursor.nextHeight ?? cached.lastScannedHeight ?? 0,
-            "typed wallet scan migration height"
-          ),
-          globalSequence: 0,
-          outputIndex: 0
-        };
-      } else if (cachedCursor.has_more && (cachedCursor.next_page || cachedCursor.nextPage)) {
-        resolvedAfter = {
-          height: decrementUint64Cursor(
-            cachedCursor.after_height ?? cachedCursor.afterHeight ?? cached.lastScannedHeight ?? 0,
-            "typed wallet scan migration height"
-          ),
-          globalSequence: 0,
-          outputIndex: 0
-        };
-      } else {
-        resolvedAfter = {
-          height: decrementUint64Cursor(cached.lastScannedHeight || 0, "typed wallet scan migration height"),
-          globalSequence: 0,
-          outputIndex: 0
-        };
+      if (context.bindShieldedStore) {
+        if (deriveShieldedAddress(context.identity.rootSeed, { shieldedPrefix: this.shieldedPrefix }) !== context.ownerId) {
+          throw new Error("The note store requires the shielded address derived from this root");
+        }
+        assertShieldedNoteStore(cached, context);
+      }
+      if (walletScanOptions.after == null && cached.scanCursor?.source === "privacy_scan") {
+        const next = nextPrivacyScanOptions(cached.scanCursor, walletScanOptions);
+        walletScanOptions.after = next.after;
+        walletScanOptions.validationStateSnapshot ??= next.validationStateSnapshot;
       }
     }
     const scan = await this.scanNotes({
+      ...walletScanOptions,
       rootSeed: context.identity.rootSeed,
-      after: resolvedAfter,
-      limit,
-      maxPages: resolvedMaxPages,
-      afterHeight: resolvedAfterHeight,
-      afterSequence: resolvedAfterSequence,
-      page: resolvedPage,
-      scanSource: resolvedScanSource,
-      eventTypes: [],
-      outputLimit: output_limit ?? outputLimit,
-      eventLimit: event_limit ?? eventLimit,
-      maxEncodedBytes: max_encoded_bytes ?? maxEncodedBytes,
-      validationStateSnapshot: resolvedValidationStateSnapshot,
-      strictPrivacyScan: true,
+      maxPages: walletScanOptions.maxPages ?? 1,
       includeFoundNotes: true
     });
     if (noteStore) {
-      await noteStore.mergeScanResult(scan, { owner: context.ownerId });
+      const mergeOptions = { owner: context.ownerId };
+      if (context.bindShieldedStore) {
+        const current = await noteStore.load();
+        assertShieldedNoteStore(current, context);
+        mergeOptions.expectedOwner = current.owner;
+      }
+      await noteStore.mergeScanResult(scan, mergeOptions);
       await this.refreshNoteStoreSpentStatuses(noteStore);
     }
     if (includeFoundNotes) {
@@ -4844,7 +4784,7 @@ export class ClairveilJS {
       strictPrivacyScan,
       strict_privacy_scan
     });
-    const privacy = material || await this.deriveWalletPrivacyMaterial(wallet);
+    const privacy = await resolveWalletMaterial(this, material, wallet);
     if (scanOptions.scanSource != null &&
         String(scanOptions.scanSource).trim() !== "privacy_scan") {
       throw new Error("one-proof batch transfer only supports the typed privacy_scan source");
@@ -4855,7 +4795,6 @@ export class ClairveilJS {
       scanSource: "privacy_scan",
       limit: scanOptions.limit ?? 200,
       maxPages: scanOptions.maxPages ?? defaultPrepareScanMaxPages,
-      requireTypedScan: true,
       includeFoundNotes: true
     });
     if (scanResult.scanCursor?.source !== "privacy_scan") {
@@ -5914,6 +5853,9 @@ export class ClairveilJS {
       chain_now_unix,
       "chainNowUnix"
     );
+    if (resolvedChainNowUnix === undefined) {
+      throw new Error("chainNowUnix is required for relay withdraw");
+    }
     const resolvedReservationManager = reservationManager ?? reservation_manager ?? null;
     const scanOptions = resolveWalletScanOptions({
       scan,
@@ -5939,7 +5881,7 @@ export class ClairveilJS {
       strictPrivacyScan,
       strict_privacy_scan
     });
-    const privacy = material || await this.deriveWalletPrivacyMaterial(wallet);
+    const privacy = await resolveWalletMaterial(this, material, wallet);
     const scanResult = await this.scanNotes({
       rootSeed: privacy.rootSeed,
       ...scanOptions,
@@ -6221,7 +6163,7 @@ export class ClairveilJS {
     relayer,
     creator,
     chainNowUnix,
-    nowUnix,
+    chain_now_unix,
     expectedChainId,
     expectedRecipient,
     accountPrefix
@@ -6230,7 +6172,7 @@ export class ClairveilJS {
       throw new Error("payload is required for relay withdraw");
     }
     return buildRelayWithdrawMsgFromPayloadCore(payload, relayer ?? creator, {
-      chainNowUnix: chainNowUnix ?? nowUnix,
+      chainNowUnix: aliasedTransferUnix(chainNowUnix, chain_now_unix, "chainNowUnix"),
       expectedChainId: expectedChainId ?? this.chainId,
       expectedRecipient,
       accountPrefix: accountPrefix ?? this.accountPrefix
@@ -6247,7 +6189,7 @@ export class ClairveilJS {
     feeAmount = [],
     memo = "Clairveil relay withdraw",
     chainNowUnix,
-    nowUnix,
+    chain_now_unix,
     expectedChainId,
     expectedRecipient,
     accountPrefix
@@ -6256,7 +6198,8 @@ export class ClairveilJS {
     const message = this.buildRelayWithdrawMessageFromPayload({
       payload,
       relayer: signer,
-      chainNowUnix: chainNowUnix ?? nowUnix,
+      chainNowUnix,
+      chain_now_unix,
       expectedChainId,
       expectedRecipient,
       accountPrefix
@@ -6332,14 +6275,9 @@ export class ClairveilJS {
           assetDenom: disclosureAssetDenom
         });
       }
-      const signerPubKeyHex = pubKeyHex ?? pub_key_hex;
-      const skipSignerCheck = Boolean(skipSignerPubKeyCheck ?? skip_signer_pubkey_check);
-      if (!skipSignerCheck) assertSignerPubKey(address, signerPubKeyHex, this.bech32Prefix);
-      const material = derivePrivacyMaterial({
-        address,
-        pubKeyHex: signerPubKeyHex,
-        signatureBase64: signatureBase64 ?? signature_base64,
-        shieldedPrefix: this.shieldedPrefix
+      const material = deriveDisclosureMaterial(this, {
+        address, pubKeyHex, pub_key_hex, signatureBase64, signature_base64,
+        skipSignerPubKeyCheck, skip_signer_pubkey_check
       });
       return decodeUserDisclosureFromScanOutput(selectedOutput, {
         disclosureScalar: material.disclosureScalar,
@@ -6359,16 +6297,9 @@ export class ClairveilJS {
         { shieldedPrefix: this.shieldedPrefix, assetDenom: disclosureAssetDenom }
       );
     }
-    const signerPubKeyHex = pubKeyHex ?? pub_key_hex;
-    const skipSignerCheck = Boolean(skipSignerPubKeyCheck ?? skip_signer_pubkey_check);
-    if (!skipSignerCheck) {
-      assertSignerPubKey(address, signerPubKeyHex, this.bech32Prefix);
-    }
-    const material = derivePrivacyMaterial({
-      address,
-      pubKeyHex: signerPubKeyHex,
-      signatureBase64: signatureBase64 ?? signature_base64,
-      shieldedPrefix: this.shieldedPrefix
+    const material = deriveDisclosureMaterial(this, {
+      address, pubKeyHex, pub_key_hex, signatureBase64, signature_base64,
+      skipSignerPubKeyCheck, skip_signer_pubkey_check
     });
     return decodeUserDisclosureFromEvent(
       event,
@@ -6423,16 +6354,9 @@ export class ClairveilJS {
         { shieldedPrefix: this.shieldedPrefix, assetDenom: disclosureAssetDenom }
       );
     }
-    const signerPubKeyHex = pubKeyHex ?? pub_key_hex;
-    const skipSignerCheck = Boolean(skipSignerPubKeyCheck ?? skip_signer_pubkey_check);
-    if (!skipSignerCheck) {
-      assertSignerPubKey(address, signerPubKeyHex, this.bech32Prefix);
-    }
-    const material = derivePrivacyMaterial({
-      address,
-      pubKeyHex: signerPubKeyHex,
-      signatureBase64: signatureBase64 ?? signature_base64,
-      shieldedPrefix: this.shieldedPrefix
+    const material = deriveDisclosureMaterial(this, {
+      address, pubKeyHex, pub_key_hex, signatureBase64, signature_base64,
+      skipSignerPubKeyCheck, skip_signer_pubkey_check
     });
     if (selectedOutput) {
       return decodeSelfViewDisclosureFromScanOutput(selectedOutput, {
@@ -6532,14 +6456,9 @@ export class ClairveilJS {
         disclosurePubKeyHex: directPubKey
       });
     }
-    const signerPubKeyHex = pubKeyHex ?? pub_key_hex;
-    const skipSignerCheck = Boolean(skipSignerPubKeyCheck ?? skip_signer_pubkey_check);
-    if (!skipSignerCheck) assertSignerPubKey(address, signerPubKeyHex, this.bech32Prefix);
-    const material = derivePrivacyMaterial({
-      address,
-      pubKeyHex: signerPubKeyHex,
-      signatureBase64: signatureBase64 ?? signature_base64,
-      shieldedPrefix: this.shieldedPrefix
+    const material = deriveDisclosureMaterial(this, {
+      address, pubKeyHex, pub_key_hex, signatureBase64, signature_base64,
+      skipSignerPubKeyCheck, skip_signer_pubkey_check
     });
     return decodeBatchUserDisclosureFromScanOutput(selectedOutput, {
       ...common,
@@ -6583,14 +6502,9 @@ export class ClairveilJS {
         disclosureScalar: directScalar != null ? directScalar : disclosureScalarFromHex(directScalarHex)
       });
     }
-    const signerPubKeyHex = pubKeyHex ?? pub_key_hex;
-    const skipSignerCheck = Boolean(skipSignerPubKeyCheck ?? skip_signer_pubkey_check);
-    if (!skipSignerCheck) assertSignerPubKey(address, signerPubKeyHex, this.bech32Prefix);
-    const material = derivePrivacyMaterial({
-      address,
-      pubKeyHex: signerPubKeyHex,
-      signatureBase64: signatureBase64 ?? signature_base64,
-      shieldedPrefix: this.shieldedPrefix
+    const material = deriveDisclosureMaterial(this, {
+      address, pubKeyHex, pub_key_hex, signatureBase64, signature_base64,
+      skipSignerPubKeyCheck, skip_signer_pubkey_check
     });
     return decodeBatchSelfViewDisclosureFromScanOutput(selectedOutput, {
       ...common,

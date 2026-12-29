@@ -505,7 +505,7 @@ test("indexeddb reservation store requires web locks unless explicitly scoped to
     }
   };
   assert.throws(
-    () => new IndexedDbReservationStore({ indexedDB }),
+    () => new IndexedDbReservationStore({ indexedDB, locks: null }),
     /Web Locks API is required/
   );
 

@@ -1,5 +1,10 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { EventEmitter } from "node:events";
+import { readFileSync } from "node:fs";
+import { fromBech32 } from "@cosmjs/encoding";
+import { cosmosAddressFromPubKey } from "clairveiljs/cosmos-client";
+import { signedEvmIdentity } from "./helpers/evm-root.js";
 import {
   ClairveilBrowserClient,
   resolveActiveClairveilWebClientProfile,
@@ -7,6 +12,8 @@ import {
 } from "clairveiljs/browser-dapp";
 import {
   buildDepositMaterial,
+  createKeplrWalletAdapter,
+  derivePrivacyMaterialFromWallet,
   CURVE_BASE,
   deriveSpendKeys,
   deriveViewKeys,
@@ -729,7 +736,7 @@ test("browser batch preparation rejects conflicting snapshot and disclosure alia
       amount: "1uclair",
       recipient: "clair1recipient",
       chainNowUnix: 10,
-      now_unix: 11
+      chain_now_unix: 11
     }),
     /chainNowUnix aliases conflict/
   );
@@ -1632,7 +1639,13 @@ test("EVM deposit providers may return proof bytes without being treated as a ne
   await client.prepareDeposit({
     amount: "1uclair",
     evmWallet: { getChainId: async () => "0x539" },
-    depositProofProvider: async () => ({ proof: proofBytes })
+    depositProofProvider: async request => {
+      assert.equal(request.note_json, request.material.note_json);
+      assert.equal(request.note_commitment_hex, request.material.note_commitment_hex);
+      assert.equal("noteJson" in request, false);
+      assert.equal("noteCommitmentHex" in request, false);
+      return { proof: proofBytes };
+    }
   });
 
   assert.equal(captured.proof, proofBytes);
@@ -1693,13 +1706,238 @@ test("EVM depositProofUrl preserves the legacy flat request and response wire", 
   assert.equal(capturedProof, "ab");
 });
 
+test("browser clients distinguish EVM and Cosmos identities on the same custom account prefix", async () => {
+  const prefixes = { accountPrefix: "host", shieldedPrefix: "hidden" };
+  const signed = signedEvmIdentity(prefixes.accountPrefix);
+  const evm = browserClient({ profile: webEvmProfile(prefixes) });
+  const cosmos = browserClient({ ...prefixes, transport: "cosmos" });
+  const direct = browserClient(prefixes);
+  const expected = evm.privacyMaterial(signed).shieldedAddress;
+  assert.match(expected, /^hidden1/);
+  assert.equal(direct.privacyMaterial(signed).shieldedAddress, expected);
+  await assert.rejects(direct.prepareDeposit({ ...signed, amount: "1uclair" }), /EVM privacy contract is not configured/);
+  assert.throws(() => direct.derivePrivacyAccount({ ...signed, walletType: "cosmos" }), /EVM account/);
+  assert.throws(() => cosmos.derivePrivacyAccount(signed), /EVM account/);
+  const pubKeyHex = "02".repeat(33);
+  const address = cosmosAddressFromPubKey(pubKeyHex, prefixes.accountPrefix);
+  const cosmosSigned = { address, pubKeyHex, signatureBase64: Buffer.alloc(64, 7).toString("base64") };
+  assert.match(cosmos.privacyMaterial(cosmosSigned).shieldedAddress, /^hidden1/);
+  assert.throws(() => evm.derivePrivacyAccount(cosmosSigned), /20-byte/);
+  assert.throws(() => evm.buildRootSigningMessage(address, pubKeyHex), /20-byte/);
+});
+
+const { vectors: [evmAccount, otherEvmAccount] } = JSON.parse(
+  readFileSync(new URL("./fixtures/evm-derivation-v1.json", import.meta.url))
+);
+const evmAccountPrefix = fromBech32(evmAccount.address).prefix;
+
+test("EVM wallets use the same canonical address, signature and seed across browser entry points", () => {
+  const account = evmAccount;
+  const vector = account.modes.find(mode => mode.derivation === "personal-sign-v1");
+  const raw = Buffer.from(vector.signatureHex, "hex");
+  raw[64] -= 27;
+  for (const wallet of ["metamask", "keplr"]) {
+    const client = browserClient({ profile: webEvmProfile({ wallet, accountPrefix: evmAccountPrefix }) });
+    const identity = client.evmAccountIdentity(account.evmAddress.toUpperCase());
+    assert.equal(identity.address, account.address);
+    assert.equal(identity.pubKeyHex, vector.pubKeyHex);
+    assert.equal(client.buildRootSigningMessage(account.address, account.evmAddress.toUpperCase()), vector.message);
+    const input = { ...identity, signatureBase64: raw.toString("base64") };
+    const material = client.privacyMaterial(input);
+    assert.equal(material.shieldedAddress, vector.shieldedAddress);
+    assert.equal(client.derivePrivacyAccount(input).shielded_address, vector.shieldedAddress);
+    assert.ok(material.signatureBase64 === Buffer.from(vector.signatureHex, "hex").toString("base64"));
+    for (const patch of [{ address: otherEvmAccount.address }, { pubKeyHex: account.compressedPublicKeyHex },
+      { address: "clair1wrong" }, { signatureBase64: "AQID" }]) {
+      assert.throws(() => client.derivePrivacyAccount({ ...input, ...patch }));
+      assert.throws(() => client.privacyMaterial({ ...input, ...patch }));
+      assert.throws(() => client.privacyMaterial({ ...input, ...patch }, "evm"));
+    }
+  }
+  const direct = browserClient({
+    transport: "evm", accountPrefix: evmAccountPrefix.toUpperCase(), shieldedPrefix: "private",
+    evmPrivacyPrecompileAddress: webEvmProfile().evmPrivacyPrecompileAddress
+  });
+  assert.equal(direct.accountPrefix, evmAccountPrefix);
+  assert.equal(direct.shieldedPrefix, "private");
+  assert.equal(direct.cosmos.shieldedPrefix, "private");
+  const custom = direct.privacyMaterial({
+    address: account.address, pubKeyHex: vector.pubKeyHex, signatureBase64: raw.toString("base64")
+  });
+  assert.match(custom.shieldedAddress, /^private1/);
+  assert.ok(custom.rootSeedHex === vector.rootSeedHex);
+  assert.throws(() => direct.derivePrivacyAccount({
+    address: account.address, pubKeyHex: account.compressedPublicKeyHex, signatureBase64: "AQID"
+  }));
+});
+
+test("EVM disclosure paths require an EVM identity before invoking the Cosmos decoder", async () => {
+  const client = browserClient({ profile: webEvmProfile({ wallet: "keplr", accountPrefix: evmAccountPrefix }) });
+  for (const method of ["decodeUserDisclosure", "decodeSelfViewDisclosure", "decodeBatchUserDisclosure", "decodeBatchSelfViewDisclosure"]) {
+    client.cosmos[method] = () => assert.fail("invalid EVM identity reached the Cosmos decoder");
+    await assert.rejects(client[method]({
+      address: evmAccount.address, pub_key_hex: evmAccount.compressedPublicKeyHex, signature_base64: "AQID"
+    }), /20-byte/);
+  }
+});
+
+test("both minimal EVM examples sign the message for the configured account prefix exactly once", async () => {
+  const { runMinimalMetaMaskFlow } = await import("../examples/minimal-metamask-flow.js");
+  const { runMinimalKeplrEvmFlow } = await import("../examples/minimal-keplr-flow.js");
+  const account = evmAccount;
+  const vector = account.modes.find(mode => mode.derivation === "personal-sign-v1");
+  for (const run of [runMinimalMetaMaskFlow, runMinimalKeplrEvmFlow]) {
+    let prompts = 0;
+    const provider = { async request({ method, params }) {
+      if (method === "eth_chainId") return "0x32f";
+      if (method === "eth_requestAccounts" || method === "eth_accounts") return [account.evmAddress];
+      assert.equal(method, "personal_sign");
+      assert.deepEqual(params, ["0x" + Buffer.from(vector.message).toString("hex"), account.evmAddress]);
+      prompts++;
+      throw new Error("user declined");
+    } };
+    const wallet = run === runMinimalMetaMaskFlow ? { provider } : { keplr: { ethereum: provider } };
+    await assert.rejects(run({ ...wallet, accountPrefix: evmAccountPrefix, waitForDeposit: false,
+      depositProofProvider: () => assert.fail("unexpected proof"),
+      evmPrivacyPrecompileAddress: webEvmProfile().evmPrivacyPrecompileAddress }), /user declined/);
+    assert.equal(prompts, 1);
+  }
+});
+
+test("minimal EVM flows switch to the added network before requesting accounts and signing", async () => {
+  const { runMinimalMetaMaskFlow } = await import("../examples/minimal-metamask-flow.js");
+  const { runMinimalKeplrEvmFlow } = await import("../examples/minimal-keplr-flow.js");
+  for (const run of [runMinimalMetaMaskFlow, runMinimalKeplrEvmFlow]) {
+    for (const autoSwitch of [true, false]) {
+      let chain = "0x1";
+      let added = false;
+      let switches = 0;
+      const provider = { async request({ method, params }) {
+        if (method === "eth_chainId") return chain;
+        if (method === "wallet_switchEthereumChain") {
+          switches++;
+          if (!added) throw Object.assign(new Error("unknown chain"), { code: 4902 });
+          chain = params[0].chainId;
+          return null;
+        }
+        if (method === "wallet_addEthereumChain") {
+          added = true;
+          if (autoSwitch) chain = params[0].chainId;
+          return null;
+        }
+        assert.equal(chain, "0x32f", method);
+        if (method === "eth_requestAccounts" || method === "eth_accounts") return ["0x" + "12".repeat(20)];
+        assert.equal(method, "personal_sign");
+        assert.match(Buffer.from(params[0].slice(2), "hex").toString("utf8"), /\naddress:clair1/);
+        throw new Error("user declined");
+      } };
+      const wallet = run === runMinimalMetaMaskFlow ? { provider } : { keplr: { ethereum: provider } };
+      await assert.rejects(run({
+        ...wallet, waitForDeposit: false, depositProofProvider: () => assert.fail("unexpected proof"),
+        evmPrivacyPrecompileAddress: webEvmProfile().evmPrivacyPrecompileAddress
+      }), /user declined/);
+      assert.equal(switches, autoSwitch ? 1 : 2);
+    }
+  }
+});
+
+test("a failed switch or network change during account authorization prevents personal_sign", async () => {
+  const { runMinimalMetaMaskFlow } = await import("../examples/minimal-metamask-flow.js");
+  for (const step of ["wallet_switchEthereumChain", "eth_requestAccounts", "eth_accounts"]) {
+    let chain = step === "wallet_switchEthereumChain" ? "0x1" : "0x32f";
+    const provider = { async request({ method }) {
+      if (method === "eth_chainId") return chain;
+      if (method === step) chain = "0x1";
+      if (method === "wallet_switchEthereumChain") return null;
+      if (method === "eth_requestAccounts" || method === "eth_accounts") return ["0x" + "12".repeat(20)];
+      assert.fail("unexpected wallet request " + method);
+    } };
+    await assert.rejects(runMinimalMetaMaskFlow({
+      provider, waitForDeposit: false, depositProofProvider: () => assert.fail("unexpected proof"),
+      evmPrivacyPrecompileAddress: webEvmProfile().evmPrivacyPrecompileAddress
+    }), /wallet chain ID/);
+  }
+});
+
+test("a configured EVM client discards the signature when the network changes during approval", async () => {
+  const profile = webEvmProfile({ wallet: "keplr", accountPrefix: evmAccountPrefix });
+  const client = browserClient({ profile });
+  const account = evmAccount;
+  let chain = profile.evmChainId;
+  const provider = { async request({ method }) {
+    if (method === "eth_chainId") return chain;
+    if (method === "eth_accounts") return [account.evmAddress];
+    assert.equal(method, "personal_sign");
+    chain = "0x1";
+    return "0x" + account.modes.find(mode => mode.derivation === "personal-sign-v1").signatureHex;
+  } };
+  await assert.rejects(client.signEvmPrivacyRoot({ provider, account: account.evmAddress }), /wallet chain ID/);
+});
+
+test("configured root signing observes wallet events even while a stale network read resolves", async () => {
+  const profile = webEvmProfile({ accountPrefix: evmAccountPrefix });
+  const client = browserClient({ profile });
+  const account = evmAccount;
+  for (const event of ["chainChanged", "accountsChanged", "disconnect"]) {
+    const provider = new EventEmitter();
+    let prompts = 0;
+    provider.request = async ({ method }) => {
+      if (method === "eth_accounts") return [account.evmAddress];
+      if (method === "eth_chainId") {
+        if (event === "chainChanged") provider.emit(event, "0x1");
+        else if (prompts) provider.emit(event, ["0x" + "12".repeat(20)]);
+        return profile.evmChainId;
+      }
+      assert.equal(method, "personal_sign");
+      prompts++;
+      return "0x" + account.modes.find(mode => mode.derivation === "personal-sign-v1").signatureHex;
+    };
+    await assert.rejects(client.signEvmPrivacyRoot({ provider, account: account.evmAddress }), /changed/);
+    assert.equal(prompts, event === "chainChanged" ? 0 : 1);
+    assert.deepEqual(provider.eventNames(), []);
+  }
+});
+
+test("Keplr Cosmos adapter rejects EVM addresses before requesting signArbitrary", async () => {
+  const { address } = signedEvmIdentity("host");
+  const wallet = createKeplrWalletAdapter({
+    accountPrefix: "host", chainId: "host-1", keplr: {
+      enable: async () => {},
+      getKey: async () => ({ bech32Address: address, pubKey: new Uint8Array(33).fill(2) }),
+      signArbitrary: () => assert.fail("unexpected signArbitrary request")
+    }
+  });
+  await assert.rejects(derivePrivacyMaterialFromWallet(wallet), /Cosmos.*public key/);
+  await assert.rejects(wallet.signPrivacyRoot(new Uint8Array()), /Cosmos.*public key/);
+});
+
+test("Keplr Cosmos accounts use signArbitrary even when an EVM provider is present", async () => {
+  const pubKey = new Uint8Array(33).fill(2);
+  const address = cosmosAddressFromPubKey(Buffer.from(pubKey).toString("hex"), evmAccountPrefix);
+  const calls = [];
+  const wallet = createKeplrWalletAdapter({
+    accountPrefix: evmAccountPrefix, chainId: "cosmos-1", keplr: {
+      enable: async () => {},
+      getKey: async () => ({ bech32Address: address, pubKey }),
+      ethereum: { request: () => assert.fail("unexpected EVM prompt") },
+      async signArbitrary(...args) {
+        calls.push(args);
+        return { signature: Buffer.alloc(64, 7).toString("base64") };
+      }
+    }
+  });
+  const material = await derivePrivacyMaterialFromWallet(wallet);
+  assert.deepEqual(calls, [["cosmos-1", address, `clairveil-root-v1\naddress:${address}\npubkey:` + "02".repeat(33)]]);
+  assert.match(material.shieldedAddress, /^clairs1/);
+});
+
 test("browser DApp profiles reject schema-incomplete or transport-incompatible configuration", () => {
   assert.throws(
     () => browserClient({ profile: { ...webEvmProfile(), evmGasLimit: undefined } }),
     /profile\.evmGasLimit/
   );
   assert.throws(
-    () => browserClient({ profile: { ...webEvmProfile(), wallet: "keplr" } }),
+    () => browserClient({ profile: { ...webEvmProfile(), wallet: "unknown" } }),
     /profile\.wallet must be metamask/
   );
   assert.throws(
@@ -1986,7 +2224,7 @@ test("browser relay execution builder preserves a frozen transaction build error
   );
 });
 
-test("browser relay helpers preserve legacy chain-time aliases", async () => {
+test("browser relay helpers require and forward chain time", async () => {
   const client = browserClient();
   client.privacyMaterial = () => ({});
   client.proverAdapter = () => ({});
@@ -2002,6 +2240,15 @@ test("browser relay helpers preserve legacy chain-time aliases", async () => {
       recipient: "clair1recipient",
       nowUnix: 4102444800
     }),
+    /chainNowUnix is required/
+  );
+  assert.equal(preparedInput, null);
+  await assert.rejects(
+    () => client.prepareRelayWithdraw({
+      amount: "1uclair",
+      recipient: "clair1recipient",
+      chainNowUnix: 4102444800
+    }),
     /not ready/
   );
   assert.equal(preparedInput.chainNowUnix, 4102444800);
@@ -2010,7 +2257,7 @@ test("browser relay helpers preserve legacy chain-time aliases", async () => {
   const messageInput = client.buildRelayWithdrawMessageFromPayload({
     payload: {},
     address: "clair1relayer",
-    now_unix: 4102444801
+    chain_now_unix: 4102444801
   });
   assert.equal(messageInput.chainNowUnix, 4102444801);
 
@@ -2023,7 +2270,7 @@ test("browser relay helpers preserve legacy chain-time aliases", async () => {
     payload: {},
     address: "clair1relayer",
     pubKeyHex: "02".padEnd(66, "0"),
-    nowUnix: 4102444802
+    chainNowUnix: 4102444802
   });
   assert.equal(signDocInput.chainNowUnix, 4102444802);
 
@@ -2032,7 +2279,7 @@ test("browser relay helpers preserve legacy chain-time aliases", async () => {
       payload: {},
       address: "clair1relayer",
       chainNowUnix: 4102444800,
-      nowUnix: 4102444801
+      chain_now_unix: 4102444801
     }),
     /chainNowUnix aliases conflict/
   );
@@ -2042,7 +2289,7 @@ test("browser relay helpers preserve legacy chain-time aliases", async () => {
       address: "clair1relayer",
       pubKeyHex: "02".padEnd(66, "0"),
       chain_now_unix: 4102444800,
-      now_unix: 4102444801
+      chainNowUnix: 4102444801
     }),
     /chainNowUnix aliases conflict/
   );

@@ -77,7 +77,6 @@ import {
   readClairveilProverConformanceFixture,
   runClairveilConformanceFixtures,
   runClairveilProverConformanceFixtures,
-  supportedClairveilRelease,
   supportedClairveilCommit,
   supportedClairveilProverCommit,
   supportedClairveilProverRelease,
@@ -614,7 +613,6 @@ test("conformance helper defaults use the bundled commit fixture snapshot", () =
     `fixtures/clairveil-v0.3.1/${conformanceFixtureRelativePath}`
   );
   assert.equal(clairveilConformanceBundleVersion, "v0.3.1");
-  assert.equal(supportedClairveilRelease, clairveilConformanceBundleVersion);
   assert.equal(supportedClairveilSourceKind, "commit_snapshot");
   assert.equal(supportedClairveilCommit, "0ff92839872de26b787a60d8e4d5822cc459855b");
   assert.ok(

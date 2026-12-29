@@ -222,8 +222,8 @@ test("Cosmos V2 preflight propagates missing endpoints and pruned heights withou
 test("audit snapshot pins address prefix and refuses changes on refresh", async () => {
   const {options}=setup();
   const core=await queryActiveAuditSnapshotV2(options);
-  const maroo=await queryActiveAuditSnapshotV2({...options,accountPrefix:"maroo"});
-  assert.equal(maroo.accountPrefix,"maroo");
-  assert.throws(()=>assertAuditSnapshotCurrentV2(core,maroo),/namespace/);
-  for (const accountPrefix of ["", "MAROO", "maroo1", null]) await assert.rejects(queryActiveAuditSnapshotV2({...options,accountPrefix}), /prefix/);
+  const alternate=await queryActiveAuditSnapshotV2({...options,accountPrefix:"testevm"});
+  assert.equal(alternate.accountPrefix,"testevm");
+  assert.throws(()=>assertAuditSnapshotCurrentV2(core,alternate),/namespace/);
+  for (const accountPrefix of ["", "TESTEVM", "testevm1", null]) await assert.rejects(queryActiveAuditSnapshotV2({...options,accountPrefix}), /prefix/);
 });

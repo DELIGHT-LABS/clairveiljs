@@ -5,6 +5,7 @@ import {
   verifySignerPubKey
 } from "../transport/cosmos-client.js";
 import {
+  createEip1193WalletAdapter,
   createEvmAuthorizationProfile,
   createEvmFinalityPolicy,
   createClairveilEvmClient,
@@ -23,6 +24,7 @@ import {
   resolveCosmosFeeAmount as resolveBrowserCosmosFeeAmount,
   resolveCosmosGasLimit as resolveBrowserCosmosGasLimit
 } from "../transport/cosmos-options.js";
+import { base64FromBytes, bytesFromHex, utf8Bytes } from "../core/browser-crypto.js";
 import {
   derivePrivacyMaterial,
   hexFromBytes
@@ -450,7 +452,7 @@ function validateBrowserWalletProfileContract(profile, {
     validateProfileKeplrChainInfo(profile);
     assertProfileKeplrCompatibility(profile);
   } else {
-    if (wallet !== "metamask") throw new Error("profile.wallet must be metamask for EVM profiles");
+    if (wallet !== "metamask" && wallet !== "keplr") throw new Error("profile.wallet must be metamask or keplr for EVM profiles");
     for (const key of ["keplrCoinType", "gasPriceStep", "keplrChainInfo"]) {
       if (Object.prototype.hasOwnProperty.call(profile, key)) {
         throw new Error(`profile.${key} is not permitted for EVM profiles`);
@@ -696,17 +698,12 @@ function auditTargetBindingFromBody(body = {}) {
 }
 
 function browserAliasedInputValue(body, camelName, snakeName, label, normalize = value => value) {
-  return browserAliasedInputValues(body, [camelName, snakeName], label, normalize);
-}
-
-function browserAliasedInputValues(body, names, label, normalize = value => value) {
-  const values = names
-    .map(name => body?.[name])
-    .filter(value => value !== undefined && value !== null);
-  if (values.length > 1 && values.some(value => normalize(value) !== normalize(values[0]))) {
+  const camel = body?.[camelName];
+  const snake = body?.[snakeName];
+  if (camel != null && snake != null && normalize(camel) !== normalize(snake)) {
     throw new Error(`${label} aliases conflict`);
   }
-  return values[0];
+  return camel ?? snake ?? undefined;
 }
 
 function canonicalBrowserAliasScalar(value) {
@@ -997,12 +994,17 @@ function typedWalletScanOptionsFromBody(body = {}) {
 }
 
 function relayChainNowUnixFromBody(body = {}) {
-  return browserAliasedInputValues(
+  const chainNowUnix = browserAliasedInputValue(
     body,
-    ["chainNowUnix", "chain_now_unix", "nowUnix", "now_unix"],
+    "chainNowUnix",
+    "chain_now_unix",
     "chainNowUnix",
     canonicalBrowserTransferUnix
   );
+  if (chainNowUnix === undefined) {
+    throw new Error("chainNowUnix is required for relay withdraw");
+  }
+  return chainNowUnix;
 }
 
 async function markReservationReplanRequired(reservationManager, reservation, error, reason) {
@@ -1210,8 +1212,6 @@ export class ClairveilBrowserClient {
     );
     this.rest = this.restEndpoints[0] || "";
     this.chainId = hasProfile ? resolved.chainId : chainId;
-    this.accountPrefix = (hasProfile ? resolved.accountPrefix : accountPrefix) || "clair";
-    this.shieldedPrefix = (hasProfile ? resolved.shieldedPrefix : shieldedPrefix) || `${this.accountPrefix}s`;
     this.denom = (hasProfile ? resolved.denom : denom) || "uclair";
     this.proverUrl = trimTrailingSlash(hasProfile ? resolved.proverUrl || "" : proverUrl || "");
     this.configuredProverAdapter = proverAdapter || null;
@@ -1255,8 +1255,8 @@ export class ClairveilBrowserClient {
       rpc: this.rpc,
       rest: this.rest,
       chainId: this.chainId,
-      accountPrefix: this.accountPrefix,
-      shieldedPrefix: this.shieldedPrefix,
+      accountPrefix: (hasProfile ? resolved.accountPrefix : accountPrefix) || "clair",
+      shieldedPrefix: (hasProfile ? resolved.shieldedPrefix : shieldedPrefix) || undefined,
       defaultDenom: this.denom,
       restEndpoints: this.restEndpoints,
       queryTimeoutMs: this.queryTimeoutMs,
@@ -1271,6 +1271,8 @@ export class ClairveilBrowserClient {
       enableExperimentalBatchTransfer: enable_experimental_batch_transfer
         ?? enableExperimentalBatchTransfer
     });
+    this.accountPrefix = this.cosmos.accountPrefix;
+    this.shieldedPrefix = this.cosmos.shieldedPrefix;
     const configuredEvmContractAddress = hasProfile
       ? resolved.evmPrivacyPrecompileAddress
       : evmPrivacyPrecompileAddress;
@@ -1534,7 +1536,8 @@ export class ClairveilBrowserClient {
   }
 
   buildRootSigningMessage(address, pubKeyHex) {
-    return buildRootSigningMessage(address, pubKeyHex);
+    if (this.profileTransport) this.privacyWalletType({ address, pubKeyHex });
+    return buildRootSigningMessage(address, pubKeyHex, this);
   }
 
   verifySignerPubKey(address, pubKeyHex) {
@@ -1550,12 +1553,24 @@ export class ClairveilBrowserClient {
     };
   }
 
+  async signEvmPrivacyRoot({ provider, account }) {
+    const { evmAddress, address, pubKeyHex } = this.evmAccountIdentity(account);
+    this.privacyWalletType({ walletType: "evm", address, pubKeyHex });
+    const wallet = createEip1193WalletAdapter({ provider, account: evmAddress });
+    const signature = await wallet.signPrivacyRoot(utf8Bytes(this.buildRootSigningMessage(address, pubKeyHex)), {
+      expectedChainId: this.evmChainId
+    });
+    return { walletType: "evm", address, pubKeyHex, signatureBase64: base64FromBytes(bytesFromHex(signature)) };
+  }
+
   derivePrivacyAccount(input) {
+    this.privacyWalletType(input);
     return this.cosmos.derivePrivacyAccount(input);
   }
 
   walletTypeFromBody(body = {}) {
-    const walletType = walletTypeFromBody(body, this.defaultWalletType);
+    const inferredEvm = !this.profileTransport && isEvmAddress(body.pubKeyHex ?? body.pub_key_hex);
+    const walletType = walletTypeFromBody(body, inferredEvm ? "evm" : this.defaultWalletType);
     if (this.profileTransport && walletType !== this.profileTransport) {
       throw new ClairveilError(
         ClairveilErrorCode.INVALID_ARGUMENT,
@@ -1565,11 +1580,26 @@ export class ClairveilBrowserClient {
     return walletType;
   }
 
-  privacyMaterial(body, walletType = this.walletTypeFromBody(body)) {
+  privacyWalletType(body) {
+    const walletType = this.walletTypeFromBody(body);
+    const account = body.pubKeyHex ?? body.pub_key_hex;
+    if (walletType !== "evm") {
+      if (isEvmAddress(account)) throw new Error("A 20-byte EVM account requires an EVM wallet");
+      return walletType;
+    }
+    if (!isEvmAddress(account) || evmAddressToBech32(account, this.accountPrefix) !== body.address) {
+      throw new Error("EVM identity requires a matching Bech32 address and 20-byte account");
+    }
+    return walletType;
+  }
+
+  privacyMaterial(body) {
+    const walletType = this.privacyWalletType(body);
     const material = derivePrivacyMaterial({
       address: body.address,
       pubKeyHex: body.pubKeyHex ?? body.pub_key_hex,
       signatureBase64: body.signatureBase64 ?? body.signature_base64,
+      accountPrefix: this.accountPrefix,
       shieldedPrefix: this.shieldedPrefix
     });
     if (walletType !== "evm") {
@@ -1978,7 +2008,7 @@ export class ClairveilBrowserClient {
       // asset preflight before producing an EIP-1193 transaction.
       await this.cosmos.assertProtocolPreflight(this.denom);
     }
-    const material = this.privacyMaterial(body, walletType);
+    const material = this.privacyMaterial(body);
     const amount = body.amount;
     let depositMaterial = body.depositMaterial ?? body.deposit_material ?? null;
     let depositProof = body.proof ?? null;
@@ -2029,15 +2059,12 @@ export class ClairveilBrowserClient {
         const validated = validateDepositProofResponseV1(currentRequest, response);
         depositProofHex = validated.proof.proof_hex;
       } else {
-        // Preserve the existing EVM provider contract. The v0.4 canonical
-        // request/response boundary is enabled only for Cosmos preparation.
+        // The EVM prover consumes the flat note fields.
         const proof = await resolvedDepositProofProvider({
           material: depositMaterial,
           amount: depositMaterial.amount,
           note: depositMaterial.note,
-          noteJson: depositMaterial.note_json,
           note_json: depositMaterial.note_json,
-          noteCommitmentHex: depositMaterial.note_commitment_hex,
           note_commitment_hex: depositMaterial.note_commitment_hex,
           signal
         });
@@ -2120,7 +2147,7 @@ export class ClairveilBrowserClient {
       "chainNowUnix",
       canonicalBrowserTransferUnix
     );
-    const material = this.privacyMaterial(body, walletType);
+    const material = this.privacyMaterial(body);
     const amount = body.amount;
     const recipient = body.recipient;
     const userPrivacyPolicy = body.privacyPolicy ?? body.privacy_policy ?? "all-private";
@@ -2386,7 +2413,7 @@ export class ClairveilBrowserClient {
       "selfViewDisclosureTargetPubKeyHex",
       canonicalBrowserAliasHex
     );
-    const material = this.privacyMaterial(body, walletType);
+    const material = this.privacyMaterial(body);
     const payments = body.payments;
     const amounts = body.amounts;
     const recipient = body.recipient;
@@ -2671,7 +2698,7 @@ export class ClairveilBrowserClient {
     const walletType = this.walletTypeFromBody(body);
     const scanOptions = typedWalletScanOptionsFromBody(body);
     if (walletType === "evm") await this.assertEvmPreparationNetwork(body);
-    const material = this.privacyMaterial(body, walletType);
+    const material = this.privacyMaterial(body);
     const amount = body.amount;
     const rawRecipient = body.recipient;
     const evmRecipient = isEvmAddress(rawRecipient) ? normalizeEvmAddress(rawRecipient, "withdraw recipient") : "";
@@ -2759,7 +2786,7 @@ export class ClairveilBrowserClient {
     const walletType = this.walletTypeFromBody(body);
     const scanOptions = typedWalletScanOptionsFromBody(body);
     if (walletType === "evm") await this.assertEvmPreparationNetwork(body);
-    const material = this.privacyMaterial(body, walletType);
+    const material = this.privacyMaterial(body);
     const amount = body.amount;
     const rawRecipient = body.recipient;
     const evmRecipient = isEvmAddress(rawRecipient) ? normalizeEvmAddress(rawRecipient, "withdraw recipient") : "";
@@ -2920,7 +2947,7 @@ export class ClairveilBrowserClient {
     addIfPresent(request, "disclosureScalarHex", body.disclosureScalarHex ?? body.disclosure_scalar_hex);
     addIfPresent(request, "disclosurePubKeyHex", body.disclosurePubKeyHex ?? body.disclosure_pubkey_hex);
     if (body.address && (body.pubKeyHex || body.pub_key_hex) && (body.signatureBase64 || body.signature_base64)) {
-      const walletType = this.walletTypeFromBody(body);
+      const walletType = this.privacyWalletType(body);
       Object.assign(request, walletType === "evm"
         ? { ...body, skipSignerPubKeyCheck: true }
         : body);
@@ -2945,7 +2972,7 @@ export class ClairveilBrowserClient {
     addIfPresent(request, "disclosureScalar", body.disclosureScalar ?? body.disclosure_scalar);
     addIfPresent(request, "disclosureScalarHex", body.disclosureScalarHex ?? body.disclosure_scalar_hex);
     if (body.address && (body.pubKeyHex || body.pub_key_hex) && (body.signatureBase64 || body.signature_base64)) {
-      const walletType = this.walletTypeFromBody(body);
+      const walletType = this.privacyWalletType(body);
       Object.assign(request, walletType === "evm"
         ? { ...body, skipSignerPubKeyCheck: true }
         : body);
@@ -2974,7 +3001,7 @@ export class ClairveilBrowserClient {
   async decodeBatchUserDisclosure(body = {}) {
     const request = { ...body };
     if (body.address && (body.pubKeyHex || body.pub_key_hex) && (body.signatureBase64 || body.signature_base64)) {
-      const walletType = this.walletTypeFromBody(body);
+      const walletType = this.privacyWalletType(body);
       if (walletType === "evm") request.skipSignerPubKeyCheck = true;
     }
     return this.cosmos.decodeBatchUserDisclosure(request);
@@ -2983,7 +3010,7 @@ export class ClairveilBrowserClient {
   async decodeBatchSelfViewDisclosure(body = {}) {
     const request = { ...body };
     if (body.address && (body.pubKeyHex || body.pub_key_hex) && (body.signatureBase64 || body.signature_base64)) {
-      const walletType = this.walletTypeFromBody(body);
+      const walletType = this.privacyWalletType(body);
       if (walletType === "evm") request.skipSignerPubKeyCheck = true;
     }
     return this.cosmos.decodeBatchSelfViewDisclosure(request);

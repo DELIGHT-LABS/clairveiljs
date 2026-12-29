@@ -1,0 +1,53 @@
+{
+  "warning": "PUBLIC TEST ACCOUNTS ONLY. Never use these keys for real funds.",
+  "source": {
+    "repository": "https://github.com/Hashed-Open-Finance/maroo",
+    "commit": "8a752bcd4d43810891b6c401a5735951b9c56209",
+    "path": "client/privacy/testdata/derivation-v1.json",
+    "sha256": "c1142d2ce674cc939e3348aae8153ec983463ddeec21c9ac961671723f237522",
+    "omitted": [
+      "mnemonic"
+    ],
+    "derivation": "personal-sign-v1"
+  },
+  "vectors": [
+    {
+      "path": "m/44'/60'/0'/0/0",
+      "evmAddress": "0xf39fd6e51aad88f6f4ce6ab8827279cfffb92266",
+      "address": "maroo17w0adeg64ky0daxwd2ugyuneellmjgnxr9n8v0",
+      "compressedPublicKeyHex": "038318535b54105d4a7aae60c08fc45f9687181b4fdfc625bd1a753fa7397fed75",
+      "modes": [
+        {
+          "derivation": "personal-sign-v1",
+          "pubKeyHex": "f39fd6e51aad88f6f4ce6ab8827279cfffb92266",
+          "message": "clairveil-root-v1\naddress:maroo17w0adeg64ky0daxwd2ugyuneellmjgnxr9n8v0\npubkey:f39fd6e51aad88f6f4ce6ab8827279cfffb92266",
+          "digestHex": "34bb427b258bf8d6126539a5991361ced588a63c3ad70a02f67cc5f709e7e1fb",
+          "signatureHex": "37b81d37f6309dcaf4aa147208033f24d4184847af6db9e175a68f435f54abef144c98dab8e6b38d02110406505ad13ded27edf21a32d2e9b1ee50790b7a893c1c",
+          "rootSeedHex": "a91db4d17c2b7a85f6b924feb606c684e039c1f8d67acc609cb954dafd8222eb",
+          "shieldedAddress": "clairs1snuwm5m7v6xd9r64dsx2apf73v9clyt7pr07xz7e9q5rausvjw5vljs9flqvt9fhte3yd40scvd0exgndk2cuh7u3jlxlrl6kt0fy8cqnra55",
+          "viewPublicKeyHex": "cfca054fc0c595375e6246d5f0c31afc99136d958e5fdc8cbe6f8ffab2de921f",
+          "disclosurePublicKeyHex": "5bcef7364c233b32de0078b8c716a1e680a4c060b604b4576379ba5598e30a8b"
+        }
+      ]
+    },
+    {
+      "path": "m/44'/60'/0'/0/1",
+      "evmAddress": "0x70997970c51812dc3a010c7d01b50e0d17dc79c8",
+      "address": "maroo1wzvhjux9rqfdcwspp37srdgwp5tac7wgtwhccf",
+      "compressedPublicKeyHex": "02ba5734d8f7091719471e7f7ed6b9df170dc70cc661ca05e688601ad984f068b0",
+      "modes": [
+        {
+          "derivation": "personal-sign-v1",
+          "pubKeyHex": "70997970c51812dc3a010c7d01b50e0d17dc79c8",
+          "message": "clairveil-root-v1\naddress:maroo1wzvhjux9rqfdcwspp37srdgwp5tac7wgtwhccf\npubkey:70997970c51812dc3a010c7d01b50e0d17dc79c8",
+          "digestHex": "617d1f0753b3e4937fd7e6f2f085e89fbfd69ab5861b0cf0db568d8c1260e1ea",
+          "signatureHex": "379933f9fea039d14935d46ccfb123c7372f664ca96a4bb7afdb31092cd9ea314e0a344b667544d0687e96444f4dc5e9cbeb0fca6df6081a0a1b3cbb126f2b0f1b",
+          "rootSeedHex": "3a2517b864eb456f189b37327d532d1ef8a215def10f526f0e77eaf2a8eabe2d",
+          "shieldedAddress": "clairs1nppe4r70edpjet4gyr0f8q8qnav6y4j0mp7f4cdtz9wucusg7s5h54dan92vgzwu3svq0wud57swxznynzm56th33zpt2ymtta8x9xc6ayg5y",
+          "viewPublicKeyHex": "7a55bd9954c409dc8c1807bb8da7a0e30a6498b74d2ef18882b5136b5f4e629b",
+          "disclosurePublicKeyHex": "5dbec6cdbb1b8c5f2273060fc4d9215d83ef1c2aa55082776ac8b7793dde719d"
+        }
+      ]
+    }
+  ]
+}

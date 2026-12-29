@@ -2,7 +2,7 @@
 
 ClairveilJS는 Clairveil privacy 기능을 브라우저와 Node.js 환경에서 사용할 수 있게 해주는 JavaScript SDK입니다.
 
-`v0.6.1` Git 소스 태그는 Core v0.6.1을 지원하며 uint128/fixed-v2 준비, 입금·전송·출금의 native witness, V2 HTTP prover와 고정된 로컬 검증기, Maroo V2 직접 거래 ABI 인코딩, Reserve 검증, V2 스캔·캐시 API를 포함합니다. 계약과 host가 소유하는 browser/native 설치·일반 지갑 handoff 범위는 [V2 증명 생성과 로컬 검증](./docs/api-mapping.ko.md#v2-증명-생성과-로컬-검증)을 참고하세요. Native witness·proof 테스트 통과가 실제 체인 제출을 의미하지는 않습니다.
+`v0.6.1` Git 소스 태그는 Core v0.6.1을 지원하며 uint128/fixed-v2 준비, 입금·전송·출금의 native witness, V2 HTTP prover와 고정된 로컬 검증기, EVM V2 직접 거래 ABI 인코딩, Reserve 검증, V2 스캔·캐시 API를 포함합니다. 계약과 host가 소유하는 browser/native 설치·일반 지갑 handoff 범위는 [V2 증명 생성과 로컬 검증](./docs/api-mapping.ko.md#v2-증명-생성과-로컬-검증)을 참고하세요. Native witness·proof 테스트 통과가 실제 체인 제출을 의미하지는 않습니다.
 
 v0.6.1 후보를 사용하는 DApp은 `clairveiljs/dapp`과 명시적인 `protocol: "audit-field-v2"`를 사용합니다. 예제는 `examples/custody-v2-flow.js`입니다. 신뢰하는 지갑 런타임은 `clairveiljs/wallet-kernel-v2`의 `prepareAuditTransactionV2`, V2 거래 builder, 사용자·self-view typed disclosure용 `clairveiljs/disclosure-v2`를 사용합니다. 기존 root·Cosmos·browser-wallet 준비 API는 V1 호환 경로로 유지되며 자동으로 V2를 선택하지 않습니다. 후보는 정확한 소스·패키지 무결성으로 소비하고 registry의 `0.3.1`에는 미출시 추가 기능이 없습니다.
 
@@ -140,6 +140,26 @@ downstream chain은 동등한 effect와 receipt 검증을 제공하는 custom ad
 - MetaMask/EVM: [`examples/minimal-metamask-flow.js`](https://github.com/DELIGHT-LABS/clairveiljs/blob/main/examples/minimal-metamask-flow.js)
 
 두 예제는 wallet privacy material derivation, deposit 준비, note scan, transfer 준비, broadcast 흐름을 SDK surface로 수행합니다. Keplr/Cosmos는 기본적으로 `proverUrl`의 canonical deposit route를 사용하며 `depositProofProvider`는 선택적 local/WASM override입니다.
+
+### EVM 지갑으로 차폐 주소 파생하기
+
+신뢰할 수 있는 지갑 내부에서 사용자가 선택한 EIP-1193 provider를 전달합니다. MetaMask는 EIP-6963으로 찾은 provider를, Keplr는 `window.keplr.ethereum`을 사용합니다. 루트 서명과 시드, 개인 키는 지갑 내부에만 보관합니다. 커스터디 DApp은 커스터디에 공개 주소를 요청합니다.
+
+```js
+import { deriveEvmPrivacyMaterial } from "clairveiljs/evm";
+
+const { shieldedAddress } = await deriveEvmPrivacyMaterial({
+  provider,
+  accountPrefix: "clair",
+  shieldedPrefix: "clairs"
+});
+```
+
+체인에 맞는 Bech32 접두사를 지정합니다. 함수는 기본적으로 `accountPrefix`에 `clair`를 사용하고, 여기에 `s`를 붙여 `shieldedPrefix`의 기본값을 정합니다. 접두사 규칙이 다른 체인에서는 두 값을 모두 명시하세요. MetaMask와 Keplr EVM 예제의 기본값은 `clair`와 `clairs`입니다. 이미 연결한 EOA는 `account`로 지정할 수 있습니다. SDK는 서명 승인 전후에 선택 계정을 확인합니다.
+
+두 EVM 지갑 모두 `personal_sign`으로 `clairveil-root-v1\naddress:<address>\npubkey:<pubKeyHex>`에 서명합니다. 서명 원문은 UTF-8로 인코딩하고 줄 사이는 LF로 구분하며 마지막에 개행을 붙이지 않습니다. 두 필드는 같은 20바이트 EVM 계정을 표현합니다. `address`는 `accountPrefix`를 적용한 Bech32 주소이며 `pubKeyHex`는 `0x`를 뺀 소문자 16진수 40자리입니다. SDK는 서명자를 검증하고 `v`가 `0/1` 또는 `27/28`인 서명을 `27/28`로 정규화한 뒤 65바이트 `r || s || v`를 루트 시드 파생에 사용합니다. [공통 파생 벡터](./test/fixtures/evm-derivation-v1.json)는 두 복구 비트를 모두 검증합니다.
+
+브라우저 클라이언트에서는 `await client.signEvmPrivacyRoot({ provider, account })`의 결과를 `client.derivePrivacyAccount(signed)`에 전달합니다. 프로필이 없어도 결과에 `walletType: "evm"`이 포함됩니다. 차폐 주소별로 노트 저장소를 분리하세요. Cosmos 프로필에서 Keplr는 `signArbitrary`를 사용합니다.
 
 ## Experimental One-Proof BatchTransfer V1
 
@@ -314,7 +334,7 @@ chain ID가 모두 `profile.evmChainId`와 일치하는지 확인합니다.
 Browser-DApp의 `profile`은 생성 시 Web client profile contract에 맞춰
 fail-closed 검증됩니다. 공통 필수 필드(`id`, `label`, `chainName`, wallet
 metadata, endpoint, denom/display metadata)와 transport별 필드를 모두
-제공해야 합니다. EVM profile에는 MetaMask, `evmRpc`, `evmChainId`,
+제공해야 합니다. EVM profile에는 MetaMask 또는 Keplr EVM, `evmRpc`, `evmChainId`,
 `evmChainName`, precompile address, 두 gas limit이 필수입니다. EVM prepared
 transaction은 provider를 직접 호출하지 말고
 `sendEvmTransaction({ wallet, transaction, ...reservationOptions })`로
@@ -359,7 +379,7 @@ transaction `msg.value`로만 bind됩니다. 기본 deposit mode도
 
 ```js
 const evmClairveil = createClairveilEvmClient({
-  provider: window.ethereum,
+  provider,
   contractAddress: targetChainPrivacyContractAddress,
   chainId: "evm-privacy-local-1",
   accountPrefix: "clair",
@@ -757,7 +777,7 @@ Scan migration에서는 최신 nullifier 확인이 명시적으로 `nullifierSta
 
 ## 통합 Privacy Scan과 Merkle Snapshot
 
-고수준 wallet/spend scan은 Clairveil typed `privacy_scan` (`privacy-scan-v2`)만 사용합니다. SDK는 `(height, globalSequence, outputIndex)` 전체 cursor를 저장·재개하고, zero-output withdraw summary까지 포함한 unfiltered scan을 요청합니다. Typed endpoint가 없거나 page가 malformed이면 fail-closed로 중단합니다. 저수준 `scanNotes({ scanSource: "scan_events" })`와 `fetchScanEvents(...)`는 진단/호환 API로 남지만 그 결과를 wallet balance cursor로 저장하지 않습니다.
+고수준 wallet/spend scan은 Clairveil typed `privacy_scan` (`privacy-scan-v2`)만 사용합니다. SDK는 `(height, globalSequence, outputIndex)` 전체 cursor를 저장·재개하고, zero-output withdraw summary까지 포함한 unfiltered scan을 요청합니다. Typed endpoint가 없거나 page가 malformed이면 fail-closed로 중단합니다. 저수준 진단에는 `scan_events` 또는 `privacy_events`를 직접 지정할 수 있습니다. 요청이 실패해도 다른 API로 전환하지 않습니다. 저장된 typed cursor와 지정한 시작 위치가 모두 없으면 지갑은 높이 0부터 스캔합니다.
 
 One-Proof transfer/withdraw에 여러 input을 사용할 때는 개별 `merkle_path` 응답을 섞지 말고, 하나의 검증된 root/height snapshot에서 path를 받아야 합니다.
 
@@ -872,7 +892,20 @@ CLAIRVEIL_E2E_LOCAL=1 npm run test:e2e:local
 `privacy_scan`, nullifier batch status, audit/disclosure config, reserve
 invariant를 포함하는 Clairveil v0.3.1 query preflight를 수행합니다.
 
-Full flow에는 wallet module을 넘깁니다. Deposit은 기본 prover의 canonical route를 사용합니다. 선택적 override module은 `default`, `createDepositProof`, 또는 `depositProofProvider`를 export합니다. Cosmos callback에는 deep-frozen canonical v1 `{ version, payload }`만 전달되며 SDK가 만든 deposit material, memo, creator, denom, encrypted note, seed와 chain ID는 붙지 않습니다. Module은 canonical nested response 또는 `{ proof }`, `{ depositProof }`, `{ proofHex }`, `{ proof_hex }` 같은 proof bytes/hex를 반환할 수 있습니다.
+Full flow에는 wallet module을 넘깁니다. Deposit은 기본 prover의 canonical route를 사용합니다. 선택적 override module은 `default`, `createDepositProof`, 또는 `depositProofProvider`를 export합니다. Cosmos callback에는 deep-frozen canonical v1 `{ version, payload }`만 전달되며 SDK가 만든 deposit material, memo, creator, denom, encrypted note, seed와 chain ID는 붙지 않습니다.
+
+콜백은 요청에 포함된 커밋먼트를 그대로 넣어 아래 V1 형식으로 응답해야 합니다. SDK는 입금을 준비하기 전에 커밋먼트 일치 여부와 증명 형식을 검증합니다.
+
+```js
+return {
+  version: "v1",
+  proof: {
+    version: "v1",
+    note_commitment_hex: request.payload.note_commitment_hex,
+    proof_hex: proofHex
+  }
+};
+```
 
 Owner와 relayer wallet factory에는 frozen public deployment descriptor
 `{ chainId, rpc, rest, accountPrefix, shieldedPrefix, denom }`만 전달됩니다.

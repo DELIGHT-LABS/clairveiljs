@@ -61,6 +61,7 @@ export class MemoryNoteStore {
   clear(): Promise<NoteStoreState>;
   mergeScanResult(scanResult: ScanResult & { scanCursor?: NoteStoreScanCursor }, options?: {
     owner?: string;
+    expectedOwner?: string;
     rollbackToHeight?: number | string;
     rollback_to_height?: number | string;
   }): Promise<NoteStoreState>;

@@ -1,5 +1,5 @@
-// Maroo 823f6752e89a8d7157bd90973e7b1f9093e0ec10; Core v0.6.1.
-// Only the three direct transaction entrypoints; no relay or batch surface.
+// IPrivacy.json at 823f6752e89a8d7157bd90973e7b1f9093e0ec10 for Core v0.6.1.
+// Only the three direct transaction entrypoints are exposed.
 export const evmPrivacyV2Abi = [
   {
     "inputs": [

@@ -19,11 +19,6 @@ import type { NoteReservationManager, ReservationBatch } from "../privacy/reserv
 
 export * from "./evm-finality.js";
 
-/** @deprecated Resolve the privacy contract address from the active chain configuration. */
-export const evmPrivacyPrecompileAddress: "0x100000000000000000000000000000000000000b";
-/** @deprecated Use an explicit chain-configured contractAddress. */
-export const defaultEvmPrivacyPrecompileAddress: typeof evmPrivacyPrecompileAddress;
-
 export interface Eip1193Provider {
   request(input: { method: string; params?: unknown[] }): Promise<unknown>;
 }
@@ -349,7 +344,7 @@ export interface Eip1193WalletAdapter {
   getAddress(): Promise<string>;
   /** Returns the connected wallet's EIP-155 chain ID before transaction submission. */
   getChainId(): Promise<EvmQuantity>;
-  signPrivacyRoot(messageBytes: Uint8Array): Promise<PrefixedHex>;
+  signPrivacyRoot(messageBytes: Uint8Array, options?: { expectedChainId?: string }): Promise<PrefixedHex>;
   signTypedData(typedData: EvmPrivacyAuthorizationTypedData): Promise<Hex | string>;
   sendTransaction(transaction: EvmTransactionRequest): Promise<Hex | string>;
   call(transaction: EvmCallRequest, blockTag?: EvmBlockTag): Promise<Hex | string>;
@@ -427,7 +422,7 @@ interface EvmTransferTransactionFields extends PreparedTransferPayloadInput {
   transactionOptions?: EvmPrivacyTransactionOptions;
 }
 
-type EvmAuthoritativeTransferTime =
+type EvmAuthoritativeChainTime =
   | { chainNowUnix: number; chain_now_unix?: number }
   | { chain_now_unix: number; chainNowUnix?: number };
 
@@ -436,12 +431,12 @@ type EvmExistingTransferArtifacts =
   | { payload: PreparedTransferPayload; proof: PreparedTransferProof };
 
 export type EvmTransferTransactionInput =
-  | (EvmTransferTransactionFields & EvmAuthoritativeTransferTime & EvmExistingTransferArtifacts & {
+  | (EvmTransferTransactionFields & EvmAuthoritativeChainTime & EvmExistingTransferArtifacts & {
       message: TransferMessage;
       proverAdapter?: ProverAdapter;
       checkNullifiers?: NullifierStatusReader;
     })
-  | (EvmTransferTransactionFields & EvmAuthoritativeTransferTime & {
+  | (EvmTransferTransactionFields & EvmAuthoritativeChainTime & {
       message?: undefined;
       proverAdapter: ProverAdapter;
       checkNullifiers: NullifierStatusReader;
@@ -470,15 +465,7 @@ interface EvmWithdrawTransactionFields extends Omit<PreparedWithdrawProverPayloa
   expectedRecipient?: ClairAddress | string;
   expected_recipient?: ClairAddress | string;
   chain_id?: string;
-  nowUnix?: number;
-  now_unix?: number;
 }
-
-type EvmPayloadRelayChainTime =
-  | { chainNowUnix: number; chain_now_unix?: number; nowUnix?: number; now_unix?: number }
-  | { chainNowUnix?: number; chain_now_unix: number; nowUnix?: number; now_unix?: number }
-  | { chainNowUnix?: number; chain_now_unix?: number; nowUnix: number; now_unix?: number }
-  | { chainNowUnix?: number; chain_now_unix?: number; nowUnix?: number; now_unix: number };
 
 export type EvmWithdrawTransactionInput =
   | (EvmWithdrawTransactionFields & {
@@ -494,7 +481,7 @@ export type EvmWithdrawTransactionInput =
       payload: PreparedWithdrawPayload;
       proverAdapter?: ProverAdapter;
       checkNullifiers?: NullifierStatusReader;
-    } & EvmPayloadRelayChainTime)
+    } & EvmAuthoritativeChainTime)
   | (EvmWithdrawTransactionFields & {
       message?: undefined;
       payload?: undefined;
@@ -502,6 +489,8 @@ export type EvmWithdrawTransactionInput =
       checkNullifiers: NullifierStatusReader;
       chainNowUnix?: number;
       chain_now_unix?: number;
+      nowUnix?: number;
+      now_unix?: number;
     });
 
 export interface EvmWithdrawTransactionResult {
@@ -519,7 +508,6 @@ export const evmDepositModePayableExactValue: "payable-exact-value";
 export const defaultEvmDepositMode: "payable-exact-value";
 export const evmDepositModes: readonly EvmDepositMode[];
 export const evmPrivacyPrecompileAbi: readonly AbiItem[];
-export const evmPrivacyPrecompilePayableDepositAbi: readonly AbiItem[];
 
 export function normalizeEvmDepositMode(value?: string | null): EvmDepositMode;
 export function evmDepositValueForAmount(amount: CoinString, nativeDenom?: string): Hex;
@@ -561,6 +549,19 @@ export function verifyEvmPrivacyReceipt(input: {
   contractAddress?: string;
 }): Readonly<EvmPrivacyReceiptVerification>;
 export function createEip1193WalletAdapter(input?: { provider: Eip1193Provider; account?: string }): Eip1193WalletAdapter;
+/** EVM personal-sign-v1. Keep the signature, seed and derived private keys in the trusted wallet runtime. */
+export function deriveEvmPrivacyMaterial(input: {
+  provider: Eip1193Provider;
+  account?: string;
+  /** Bech32 account prefix. Defaults to clair. */
+  accountPrefix?: string;
+  /** Defaults to the account prefix followed by s. */
+  shieldedPrefix?: string;
+}): Promise<PrivacyMaterial & {
+  address: ClairAddress;
+  pubKeyHex: Hex;
+  signatureBase64: string;
+}>;
 export function createEvmContractAdapter(input: {
   contractAddress: string;
   accountPrefix?: string;

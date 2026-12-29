@@ -1,8 +1,6 @@
 export const conformanceFixtureRelativePath: string;
 export const defaultConformanceFixtureDir: string;
 export const clairveilConformanceBundleVersion: "v0.3.1";
-/** @deprecated Use clairveilConformanceBundleVersion for the SDK bundle identity. */
-export const supportedClairveilRelease: typeof clairveilConformanceBundleVersion;
 export const supportedClairveilSourceKind: "commit_snapshot";
 export const supportedClairveilCommit: "0ff92839872de26b787a60d8e4d5822cc459855b";
 /** Protobuf bindings only; independent of the legacy wallet/prover contracts. */
